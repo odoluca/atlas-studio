@@ -1,15 +1,16 @@
 // Atlas Studio editor: view, tools, panels, history, autosave, export.
-import { newDoc, serialize, deserialize, History } from './state.js?v=2.2.2';
-import { MAT } from './terrain.js?v=2.2.2';
-import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.2.2';
-import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.2.2';
-import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.2.2';
-import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.2.2';
-import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.2.2';
-import { makeExample } from './sample.js?v=2.2.2';
-import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.2.2';
-import { APP_VERSION } from './version.js?v=2.2.2';
-import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea } from './geom.js?v=2.2.2';
+import { newDoc, serialize, deserialize, History } from './state.js?v=2.3.0';
+import { MAT } from './terrain.js?v=2.3.0';
+import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.3.0';
+import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.3.0';
+import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.3.0';
+import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.3.0';
+import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.3.0';
+import { makeExample } from './sample.js?v=2.3.0';
+import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.3.0';
+import { APP_VERSION } from './version.js?v=2.3.0';
+import { DEFAULT_3D } from './scene3d.js?v=2.3.0';
+import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea } from './geom.js?v=2.3.0';
 
 const $ = (id) => document.getElementById(id);
 
@@ -58,6 +59,10 @@ class App {
     this.terrainCache = null;
     this.dirty = true;
     this.dpr = window.devicePixelRatio || 1;
+    this.is3D = false;
+    this.view3d = null;
+    this.o3d = { ...DEFAULT_3D, ...(prefs.get('view3d', {}) || {}) };
+    this.changeSeq = 0;
     this.autosaveTimer = null;
     this.lastFrame = performance.now();
 
@@ -104,6 +109,7 @@ class App {
     this.view = { ...doc.view, w: this.view?.w || 800, h: this.view?.h || 600 };
     this.selection = null; this.draft = null;
     this.invalidateTerrain(); this.invalidateBuildings();
+    if (this.view3d) this.view3d.origin = null; // a new map: start the 3D camera from the 2D view
     $('mapName').value = doc.name;
     this.history.clear();
     this.renderMapPanel(); this.renderSelectionPanel();
@@ -114,7 +120,7 @@ class App {
   get view() { return this._view; }
   set view(v) { this._view = v; }
 
-  markChanged() { this.dirty = true; this.scheduleAutosave(); }
+  markChanged() { this.dirty = true; this.changeSeq++; this.scheduleAutosave(); }
   scheduleAutosave() {
     clearTimeout(this.autosaveTimer);
     this.autosaveTimer = setTimeout(async () => {
@@ -147,6 +153,7 @@ class App {
     this.dirty = true;
   }
   updateHint() {
+    if (this.is3D) { $('hint').textContent = 'Drag to orbit · right-drag to pan · scroll to zoom · Esc returns to 2D'; $('statusTool').textContent = '3D view'; return; }
     const hints = {
       select: 'Click a road, place, or label to edit it. Drag handles to reshape roads. Double-click a road to add a point.',
       pan: 'Drag to pan. Scroll to zoom. Hold Space with any tool to pan.',
@@ -190,6 +197,8 @@ class App {
     $('zoomIn').onclick = () => this.zoomBy(1.5);
     $('zoomOut').onclick = () => this.zoomBy(1 / 1.5);
     $('zoomFit').onclick = () => this.fit();
+    $('btnMode2d').onclick = () => this.set3D(false);
+    $('btnMode3d').onclick = () => this.set3D(true);
     for (const tab of document.querySelectorAll('.panel .tab')) tab.onclick = () => this.showTab(tab.dataset.tab);
     window.addEventListener('keydown', (e) => this.onKey(e));
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') { this.space = false; this.canvas.style.cursor = this.tool === 'pan' ? 'grab' : this.tool === 'select' ? 'default' : 'crosshair'; } });
@@ -262,6 +271,7 @@ class App {
 
   renderToolSettings() {
     const el = $('toolSettings');
+    if (this.is3D) { this.render3DSettings(el); return; }
     const ts = this.ts[this.tool] || {};
     const set = (k, v) => { ts[k] = v; prefs.set('ts.' + this.tool, ts); this.dirty = true; };
     const roadTypes = Object.entries(ROAD_TYPES).map(([k, v]) => [k, v.label]);
@@ -558,6 +568,11 @@ class App {
     if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); this.redo(); return; }
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); this.saveFile(); return; }
     if (inField) { if (e.key === 'Escape') document.activeElement.blur(); return; }
+    if (this.is3D) {
+      if (e.key === 'Escape') this.set3D(false);
+      else if (e.key.toLowerCase() === 'f' && !mod) this.view3d.fit();
+      return;
+    }
     if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); this.duplicateSelection(); return; }
     if (e.code === 'Space') { if (!this.space) { this.space = true; this.canvas.style.cursor = 'grab'; } e.preventDefault(); return; }
     if (e.key === 'Escape') { this.draft = null; this.select(null); this.updateHint(); this.dirty = true; return; }
@@ -1172,7 +1187,9 @@ class App {
     const dt = Math.min(0.1, (t - this.lastFrame) / 1000); this.lastFrame = t;
     if (this.draft?.kind === 'sculpt') this.tickTerrain(dt);
     this.updateBuildings();
-    if (this.dirty) {
+    if (this.is3D) {
+      if (performance.now() - this._3dBuilt > 400 && this.scene3DKey() !== this._3dKey) this.rebuild3D();
+    } else if (this.dirty) {
       this.dirty = false;
       try { this.draw(); } catch (err) { console.error(err); if (!this._drawErrorShown) { this._drawErrorShown = true; this.toast('Rendering error: ' + err.message); } }
     }
@@ -1293,6 +1310,77 @@ class App {
     for (const [id, val] of Object.entries(stats)) { const el = $(id); if (el && el.textContent !== String(val)) el.textContent = val; }
   }
 
+  // ---------- 3D view ----------
+  /** Switch between the 2D editor and the 3D view (loaded on first use). */
+  async set3D(on) {
+    if (on === this.is3D || this._3dLoading) return;
+    if (on) {
+      if (!this.view3d) {
+        this._3dLoading = true;
+        this.status('Loading 3D view…');
+        try { const { View3D } = await import('./view3d.js?v=2.3.0'); this.view3d = new View3D($('canvasWrap')); }
+        catch (e) { console.error(e); this.toast('The 3D view is not available in this browser: ' + (e.message || e)); return; }
+        finally { this._3dLoading = false; }
+      }
+      this.is3D = true; this.draft = null; this.space = false;
+      document.body.classList.add('mode-3d');
+      this.view3d.origin = null; // start from where the 2D view is looking
+      this.view3d.show();
+      this.rebuild3D();
+      this.status('3D view');
+    } else {
+      this.is3D = false;
+      const f = this.view3d.focus();
+      if (Number.isFinite(f.x) && Number.isFinite(f.y)) { this.view.cx = f.x; this.view.cy = f.y; }
+      this.view3d.hide();
+      document.body.classList.remove('mode-3d');
+      this.resize();
+      this.canvas.focus();
+    }
+    $('btnMode2d').classList.toggle('active', !on); $('btnMode3d').classList.toggle('active', on);
+    $('btnMode2d').setAttribute('aria-pressed', String(!on)); $('btnMode3d').setAttribute('aria-pressed', String(on));
+    this.renderToolSettings(); this.updateHint(); this.dirty = true;
+  }
+  /** Everything the 3D scene is built from, except options that only change the lighting. */
+  scene3DKey() {
+    const d = this.doc, { hour, shadows, ...o } = this.o3d;
+    void hour; void shadows;
+    return `${this.changeSeq}|${d.roads.version}|${d.terrain.version}|${d.terrain.seaLevel}|${this.buildingsKey}|${this.buildings.length}|${JSON.stringify(d.settings)}|${JSON.stringify(o)}`;
+  }
+  rebuild3D() {
+    this.updateBuildings();
+    this._3dKey = this.scene3DKey();
+    try { this.view3d.build(this.doc, this.allBuildings(), { ...this.o3d, bounds: this.exportBounds(), view: this.view }); }
+    catch (e) { console.error(e); this.toast('3D view failed: ' + e.message); }
+    this._3dBuilt = performance.now();
+  }
+  render3DSettings(el) {
+    const o = this.o3d;
+    const set = (k, v) => {
+      if (typeof v === 'number' && !Number.isFinite(v)) return;
+      o[k] = v; prefs.set('view3d', o);
+      if (k === 'hour' || k === 'shadows') this.view3d?.setLighting(this.doc, o); // others rebuild via scene3DKey
+    };
+    this.form(el, [
+      { type: 'section', label: '3D view' },
+      { type: 'info', html: 'Drag to orbit, right-drag or Shift-drag to pan, scroll to zoom. <kbd>F</kbd> fits the map, <kbd>Esc</kbd> returns to 2D. Editing tools work in the 2D view.' },
+      { type: 'range', key: 'relief', label: 'Relief exaggeration', min: 1, max: 4, step: 0.25, unit: '×' },
+      { type: 'range', key: 'hour', label: 'Time of day', min: 6, max: 18, step: 0.25, time: true },
+      { type: 'check', key: 'shadows', label: 'Shadows' },
+      { type: 'check', key: 'trees', label: 'Trees in forests and parks' },
+      { type: 'check', key: 'labels', label: 'Names and places' },
+      { type: 'check', key: 'contours', label: 'Contour lines on the ground' },
+      { type: 'seg', key: 'detail', label: 'Ground detail', options: [['normal', 'Normal'], ['high', 'High']] },
+      { type: 'buttons', buttons: [{ label: 'North up', onClick: () => this.view3d?.northUp() }, { label: 'Fit map', onClick: () => this.view3d?.fit() }] },
+      { type: 'buttons', buttons: [{ label: 'Save image', onClick: () => this.export3DPng() }, { label: 'Back to 2D', cls: 'primary', onClick: () => this.set3D(false) }] },
+    ], o, set);
+  }
+  export3DPng() {
+    if (!this.view3d) return;
+    const cv = this.view3d.snapshot();
+    cv.toBlob((blob) => { download(`${slug(this.doc.name)}-3d.png`, blob); this.toast(`3D image saved (${cv.width} × ${cv.height})`); }, 'image/png');
+  }
+
   // ---------- Files and export ----------
   saveFile() {
     this.doc.view = { cx: this.view.cx, cy: this.view.cy, scale: this.view.scale, rot: this.view.rot || 0 };
@@ -1342,6 +1430,7 @@ class App {
 
 function fmt(v, f) {
   if (f.zeroLabel && !v) return f.zeroLabel;
+  if (f.time) { const h = Math.floor(v), m = Math.round((v - h) * 60); return `${h}:${String(m).padStart(2, '0')}`; }
   if (f.pct) return Math.round(v * 100) + '%';
   return (Number.isInteger(v) ? v : +v.toFixed(2)) + (f.unit || '');
 }

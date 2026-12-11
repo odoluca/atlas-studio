@@ -22,6 +22,12 @@ A hosted copy runs at https://odoluca.github.io/atlas-studio/.
 | Roundabout | O | Click a junction where three or more roads meet to add a roundabout with the chosen radius; click it again (same radius) to remove it, or with a different radius to resize it. The ring takes the colour of the widest road at the junction, has a central island, keeps buildings out, and exports as a `junction=roundabout` ring. |
 | Eraser | E | Drag to erase roads (they are cut and split cleanly), places, labels and hand-drawn buildings. |
 
+## 3D view
+
+The **2D | 3D** switch at the top right of the map shows the whole map in 3D: the terrain as a raised slab with the 2D map (painted areas, water, roads, road names and, optionally, contour lines) laid over it, buildings extruded from their levels (3.2 m per level), trees in forests and parks, sea-level water as a translucent surface, bridge decks where roads cross the sea, and place and label names floating above the ground. Drag to orbit, right-drag or Shift-drag to pan, scroll to zoom; **F** fits the map, the compass (or "North up") turns north to the top, and **Esc** goes back to 2D, centred where the 3D camera was looking.
+
+The 3D view is for looking only: the editing tools work in 2D. Undo, redo and Map panel changes still apply while it is open, and the scene updates to match. Its own panel sets relief exaggeration, the time of day (the sun moves from east to west and respects the north bearing), shadows, trees, names, contour lines, ground detail (High uses an 8192 px ground texture where the graphics card allows it), and **Save image** downloads the current 3D view as a PNG. It uses [Three.js](https://threejs.org/) (MIT licence), kept in `vendor/three/` and loaded only the first time the 3D view opens.
+
 ## Map panel
 
 - **Style:** Atlas, Soft or Night.
@@ -57,6 +63,9 @@ A hosted copy runs at https://odoluca.github.io/atlas-studio/.
 - `src/storage.js` – IndexedDB autosave, downloads, preferences.
 - `src/sample.js` – the procedurally built example map.
 - `src/main.js` – the editor: view, tools, panels, export.
+- `src/scene3d.js` – 3D geometry as plain arrays: terrain grid, extruded buildings, trees, bridge decks, sun position.
+- `src/view3d.js` – the Three.js 3D view (loaded on demand).
+- `vendor/three/` – Three.js r187 (`three.module.js`, `three.core.js`, OrbitControls), mapped by the import map in `index.html`.
 
 ## Releasing
 

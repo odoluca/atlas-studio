@@ -24,6 +24,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }</script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -79,7 +80,7 @@
 <div class="workspace">
   <nav class="toolbar" id="toolbar" aria-label="Tools"></nav>
   <aside class="tool-settings" id="toolSettings"></aside>
-  <main class="canvas-wrap">
+  <main class="canvas-wrap" id="canvasWrap">
     <canvas id="map" tabindex="0" aria-label="Map canvas"></canvas>
     <div class="hud hud-zoom">
       <button id="zoomIn" class="hud-btn" title="Zoom in (+)"><svg><use href="#i-plus"/></svg></button>
@@ -89,6 +90,10 @@
     </div>
     <div class="hud hud-scale"><div id="scaleBar"></div><span id="scaleText">100 m</span></div>
     <div class="hud hud-hint" id="hint"></div>
+    <div class="hud hud-mode" role="group" aria-label="View">
+      <button id="btnMode2d" class="active" aria-pressed="true" title="Flat map with all editing tools">2D</button>
+      <button id="btnMode3d" aria-pressed="false" title="Look at the map in 3D">3D</button>
+    </div>
   </main>
   <aside class="panel" id="panel">
     <div class="panel-tabs"><button class="tab active" data-tab="map">Map</button><button class="tab" data-tab="selection">Selection</button></div>
@@ -104,6 +109,6 @@
 </footer>
 
 <div id="toast" class="toast" hidden></div>
-<script type="module" src="src/main.js?v=2.2.2"></script>
+<script type="module" src="src/main.js?v=2.3.0"></script>
 </body>
 </html>

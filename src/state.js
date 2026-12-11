@@ -1,6 +1,6 @@
 // Document model, serialization, and undo history.
-import { Terrain } from './terrain.js?v=2.2.2';
-import { RoadGraph } from './roads.js?v=2.2.2';
+import { Terrain } from './terrain.js?v=2.3.0';
+import { RoadGraph } from './roads.js?v=2.3.0';
 
 export const FORMAT_VERSION = 2;
 
