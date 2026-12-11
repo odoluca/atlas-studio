@@ -39,6 +39,7 @@
     <symbol id="i-label" viewBox="0 0 24 24"><path d="M5 6h14M12 6v13M9 19h6"/></symbol>
     <symbol id="i-building" viewBox="0 0 24 24"><path d="M4 20V8l6-3v15M10 20V11l6-2v11M16 20V13l4-1v8M4 20h16M7 10v1M7 13v1M7 16v1M13 13v1M13 16v1"/></symbol>
     <symbol id="i-roundabout" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 7V3M12 21v-4M7 12H3M21 12h-4"/></symbol>
+    <symbol id="i-pipe" viewBox="0 0 24 24"><path d="M3 6h18M6 6L4 9M12 6l-2 3M18 6l-2 3M3 14h18M3 19h18M8 14v5M16 14v5"/></symbol>
     <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M4 16l9-9 6 6-6 6H8zM10 20h10"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h9a6 6 0 010 12h-4"/></symbol>
     <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9h-9a6 6 0 000 12h4"/></symbol>
@@ -93,6 +94,8 @@
     <div class="hud hud-mode" role="group" aria-label="View">
       <button id="btnMode2d" class="active" aria-pressed="true" title="Flat map with all editing tools">2D</button>
       <button id="btnMode3d" aria-pressed="false" title="Look at the map in 3D">3D</button>
+      <span class="hud-sep"></span>
+      <button id="btnUnderground" class="ug" aria-pressed="false" title="Underground view: water mains, sewers, storm drains and culverts"><svg><use href="#i-pipe"/></svg>Underground</button>
     </div>
   </main>
   <aside class="panel" id="panel">
@@ -109,6 +112,6 @@
 </footer>
 
 <div id="toast" class="toast" hidden></div>
-<script type="module" src="src/main.js?v=2.3.0"></script>
+<script type="module" src="src/main.js?v=2.4.0"></script>
 </body>
 </html>

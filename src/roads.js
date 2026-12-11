@@ -1,5 +1,5 @@
 // Road network as a planar graph: nodes (junctions/ends) and edges (polylines between nodes).
-import { closestOnSegment, closestOnPolyline, segmentIntersection, dist, dist2, simplify, uid, SpatialHash, bbox, chaikin, polylineLength, pointAlong } from './geom.js?v=2.3.0';
+import { closestOnSegment, closestOnPolyline, segmentIntersection, dist, dist2, simplify, uid, SpatialHash, bbox, chaikin, polylineLength, pointAlong } from './geom.js?v=2.4.0';
 
 export const ROAD_TYPES = {
   path:    { label: 'Path',     width: 3,  rank: 0, zoned: false },
@@ -17,28 +17,41 @@ export function roadGeometry(graph, e) {
 }
 
 /** Copy of an edge's editable properties (everything except geometry). */
-export function edgeProps(e) { return { type: e.type, name: e.name, zoned: e.zoned, width: e.width, bridge: e.bridge, tunnel: !!e.tunnel, bstyle: e.bstyle || '', bdensity: e.bdensity || 0 }; }
+export function edgeProps(e) { return { type: e.type, name: e.name, zoned: e.zoned, width: e.width, bridge: e.bridge, tunnel: !!e.tunnel, bstyle: e.bstyle || '', bdensity: e.bdensity || 0, ...(e.depth ? { depth: e.depth } : {}), ...(e.auto ? { auto: true } : {}) }; }
 
 export const isWaterType = (type) => !!ROAD_TYPES[type]?.water;
 
+/**
+ * A network of polylines joined at nodes. Used for roads (ROAD_TYPES) and for underground pipes, which pass
+ * their own type table. A type's `layer` keeps networks apart: edges only join edges of the same layer.
+ * Types with `gravity` carry flow from a to b, and merging keeps that direction.
+ */
 export class RoadGraph {
-  constructor() { this.nodes = new Map(); this.edges = new Map(); this.version = 0; }
+  constructor(types = ROAD_TYPES) { this.nodes = new Map(); this.edges = new Map(); this.version = 0; this.types = types; }
 
   addNode(x, y) { const n = { id: uid('n'), x, y }; this.nodes.set(n.id, n); return n; }
   edgePoints(e) { return [this.nodes.get(e.a), ...e.pts, this.nodes.get(e.b)].map((p) => ({ x: p.x, y: p.y })); }
   nodeDegree(id) { let d = 0; for (const e of this.edges.values()) if (e.a === id || e.b === id) d++; return d; }
-  width(e) { return e.width || ROAD_TYPES[e.type]?.width || 8; }
+  width(e) { return e.width || this.types[e.type]?.width || 8; }
 
   _newEdge(a, b, pts, props) {
-    const e = { id: uid('e'), a, b, pts, type: props.type || 'street', name: props.name || '', zoned: props.zoned ?? (ROAD_TYPES[props.type || 'street'].zoned), width: props.width || 0, bridge: !!props.bridge, tunnel: !!props.tunnel, bstyle: props.bstyle || '', bdensity: props.bdensity || 0 };
+    const e = { id: uid('e'), a, b, pts, type: props.type || 'street', name: props.name || '', zoned: props.zoned ?? !!this.types[props.type || 'street']?.zoned, width: props.width || 0, bridge: !!props.bridge, tunnel: !!props.tunnel, bstyle: props.bstyle || '', bdensity: props.bdensity || 0 };
+    if (props.depth) e.depth = props.depth;
+    if (props.auto) e.auto = true;
     this.edges.set(e.id, e);
     return e;
   }
 
   /** Find nearest node or edge within maxDist. */
   /** Layer of an edge: 'water' for channels, 'road' otherwise. */
-  layerOf(e) { return isWaterType(e.type) ? 'water' : 'road'; }
-  nodeLayer(nid) { const es = this.edgesAt(nid); return es.length && es.every((e) => isWaterType(e.type)) ? 'water' : 'road'; }
+  layerOfType(type) { const t = this.types[type]; return t?.layer || (t?.water ? 'water' : 'road'); }
+  layerOf(e) { return this.layerOfType(e.type); }
+  nodeLayer(nid) {
+    const es = this.edgesAt(nid);
+    if (!es.length) return 'road';
+    const ls = new Set(es.map((e) => this.layerOf(e)));
+    return ls.size === 1 ? [...ls][0] : ls.has('road') ? 'road' : this.layerOf(es[0]);
+  }
 
   nearest(x, y, maxDist, excludeEdge = null, layer = null) {
     let best = null;
@@ -104,7 +117,7 @@ export class RoadGraph {
     pts = pts.filter((p, i) => i === 0 || dist(p.x, p.y, pts[i - 1].x, pts[i - 1].y) > 0.5);
     if (pts.length < 2) return [];
 
-    const layer = isWaterType(props.type) ? 'water' : 'road';
+    const layer = this.layerOfType(props.type);
     const start = this._attach(pts[0].x, pts[0].y, snap, layer);
     pts[0] = { x: start.x, y: start.y };
     const endNear = this.nearest(pts[pts.length - 1].x, pts[pts.length - 1].y, snap);
@@ -189,7 +202,7 @@ export class RoadGraph {
     for (const n of this.nodes.values()) {
       if (!n.ra) continue;
       let width = 0, type = 'street', rank = -1;
-      for (const e of this.edgesAt(n.id)) { const rk = ROAD_TYPES[e.type]?.rank ?? 1; if (rk > rank || (rk === rank && this.width(e) > width)) { rank = rk; width = this.width(e); type = e.type; } }
+      for (const e of this.edgesAt(n.id)) { const rk = this.types[e.type]?.rank ?? 1; if (rk > rank || (rk === rank && this.width(e) > width)) { rank = rk; width = this.width(e); type = e.type; } }
       out.push({ node: n, r: n.ra, width: width || 8, type });
     }
     return out;
@@ -345,8 +358,15 @@ export class RoadGraph {
     if (!this.nodes.has(nid)) return null;
     const es = this.edgesAt(nid);
     if (es.length !== 2 || this.nodes.get(nid).ra) return null;
-    const [e1, e2] = es;
+    let [e1, e2] = es;
     if (e1.type !== e2.type || e1.zoned !== e2.zoned || e1.width !== e2.width || e1.bridge !== e2.bridge || !!e1.tunnel !== !!e2.tunnel) return null;
+    if ((e1.depth || 0) !== (e2.depth || 0) || !!e1.auto !== !!e2.auto) return null;
+    if (this.types[e1.type]?.gravity) {
+      // Only merge a pipe flowing in with one flowing out, and keep the upstream end first
+      const in1 = e1.b === nid, in2 = e2.b === nid;
+      if (in1 === in2) return null;
+      if (!in1) [e1, e2] = [e2, e1];
+    }
     if (e1.name && e2.name && e1.name !== e2.name) return null;
     if (!this.continuation(e1, nid, 45)) return null;
     const p1 = this.edgePoints(e1), p2 = this.edgePoints(e2);
@@ -356,7 +376,7 @@ export class RoadGraph {
     if (a === b) return null;
     const pts = p1.slice(1, -1).concat([{ x: this.nodes.get(nid).x, y: this.nodes.get(nid).y }], p2.slice(1, -1));
     this.edges.delete(e1.id); this.edges.delete(e2.id); this.nodes.delete(nid);
-    const merged = this._newEdge(a, b, pts, { ...e1, name: e1.name || e2.name });
+    const merged = this._newEdge(a, b, pts, { ...edgeProps(e1), name: e1.name || e2.name });
     this.version++;
     return merged;
   }
@@ -435,13 +455,13 @@ export class RoadGraph {
     return { nodes: [...this.nodes.values()].map((n) => (n.ra ? [n.id, +n.x.toFixed(2), +n.y.toFixed(2), +n.ra.toFixed(1)] : [n.id, +n.x.toFixed(2), +n.y.toFixed(2)])),
       edges: [...this.edges.values()].map((e) => ({ id: e.id, a: e.a, b: e.b, pts: e.pts.map((p) => [+p.x.toFixed(2), +p.y.toFixed(2)]), ...edgeProps(e) })) };
   }
-  static fromJSON(j) {
-    const g = new RoadGraph();
+  static fromJSON(j, types = ROAD_TYPES) {
+    const g = new RoadGraph(types);
     for (const [id, x, y, ra] of j?.nodes || []) g.nodes.set(id, ra > 0 ? { id, x, y, ra } : { id, x, y });
-    for (const e of j?.edges || []) g.edges.set(e.id, { id: e.id, a: e.a, b: e.b, pts: (e.pts || []).map(([x, y]) => ({ x, y })), type: e.type || 'street', name: e.name || '', zoned: !!e.zoned, width: e.width || 0, bridge: !!e.bridge, tunnel: !!e.tunnel, bstyle: e.bstyle || '', bdensity: e.bdensity || 0 });
+    for (const e of j?.edges || []) g.edges.set(e.id, { id: e.id, a: e.a, b: e.b, pts: (e.pts || []).map(([x, y]) => ({ x, y })), type: e.type || 'street', name: e.name || '', zoned: !!e.zoned, width: e.width || 0, bridge: !!e.bridge, tunnel: !!e.tunnel, bstyle: e.bstyle || '', bdensity: e.bdensity || 0, ...(e.depth ? { depth: e.depth } : {}), ...(e.auto ? { auto: true } : {}) });
     return g;
   }
-  clone() { return RoadGraph.fromJSON(this.toJSON()); }
+  clone() { return RoadGraph.fromJSON(this.toJSON(), this.types); }
 }
 
 /** Parameters t in (0,1) where segment ab crosses circle boundary, sorted. */

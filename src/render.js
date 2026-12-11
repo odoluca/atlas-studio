@@ -1,9 +1,10 @@
 // Scene renderer with Canvas and SVG painters. All geometry passed to painters is in world meters.
-import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.3.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.3.0';
+import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.4.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.4.0';
 export { roadGeometry };
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.3.0';
-import { chaikin, polylineLength, pointAlong, hash2 } from './geom.js?v=2.3.0';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.4.0';
+import { chaikin, polylineLength, pointAlong, hash2 } from './geom.js?v=2.4.0';
+import { PIPE_TYPES, pipeColor, uphillPipes, flowSinks, nearWater, offsetLaid } from './underground.js?v=2.4.0';
 
 export const FONT = "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif";
 
@@ -501,12 +502,116 @@ export function renderCompass(painter, cx, cy, rPx, scale, bearingDeg, S) {
   painter.text('N', n.x, n.y, { size: Math.max(9, rPx * 0.55), color: S.compassText || '#2a2622', halo: S.compassBg || '#ffffff', weight: 700, angle: -b, worldAngle: true, readable: false });
 }
 
-/** Full scene for export. */
+// ---------------- Underground ----------------
+const PIPE_ORDER = ['culvert', 'aqueduct', 'storm', 'sewer', 'water']; // widest first, so every network stays visible
+const UPHILL_COLOR = '#d9462f';
+
+/** Pale veil over the surface so the underground networks stand out. */
+export function renderUndergroundVeil(painter, doc, bounds) {
+  const S = STYLES[doc.settings.style] || STYLES.atlas;
+  painter.fillPolys([[{ x: bounds.minX, y: bounds.minY }, { x: bounds.maxX, y: bounds.minY }, { x: bounds.maxX, y: bounds.maxY }, { x: bounds.minX, y: bounds.maxY }]], S.land, { rule: 'nonzero', alpha: 0.62 });
+}
+
+/** Drawn geometry of a pipe: its smoothed line, with networks laid under the same street 5 px apart. */
+export function pipeDrawGeometry(g, e, scale) { return offsetLaid(e, roadGeometry(g, e), 5 / scale); }
+
+/**
+ * Pipes with flow arrows, uphill stretches (need pumping) in dashed red, manholes, hydrants and outfalls.
+ * opts.only: a set of pipe types to draw (all when absent).
+ */
+export function renderUnderground(painter, doc, scale, bounds, opts = {}) {
+  const g = doc.underground;
+  if (!g || !g.edges.size) return;
+  const style = doc.settings.style, halo = style === 'night' ? '#0d1016' : '#ffffff';
+  const inView = (pts) => !bounds || pts.some((p) => p.x >= bounds.minX - 50 && p.x <= bounds.maxX + 50 && p.y >= bounds.minY - 50 && p.y <= bounds.maxY + 50);
+  const groups = new Map();
+  for (const e of g.edges.values()) {
+    if (opts.only && !opts.only.has(e.type)) continue;
+    const pts = pipeDrawGeometry(g, e, scale);
+    if (!inView(pts)) continue;
+    if (!groups.has(e.type)) groups.set(e.type, []);
+    groups.get(e.type).push({ e, pts });
+  }
+  const order = PIPE_ORDER.filter((t) => groups.has(t));
+  // All casings first, then all lines, so close parallel networks never cut into each other
+  for (const type of order) for (const { e, pts } of groups.get(type)) painter.strokePolys([pts], { color: halo, width: g.width(e) + 3 / scale, minPx: PIPE_TYPES[type].px + 3, alpha: 0.95 });
+  for (const type of order) {
+    const t = PIPE_TYPES[type], color = pipeColor(type, style);
+    for (const { e, pts } of groups.get(type)) {
+      const w = g.width(e);
+      painter.strokePolys([pts], { color, width: w, minPx: t.px, dash: type === 'aqueduct' ? [2.5, 1] : null, cap: type === 'aqueduct' ? 'butt' : 'round' });
+      if (type === 'culvert' && w * scale > 4) painter.strokePolys([pts], { color: halo, width: w * 0.35, minPx: 1, alpha: 0.7 });
+    }
+  }
+  // Stretches running uphill against the flow
+  const uphill = uphillPipes(g, doc.terrain);
+  const up = [];
+  for (const list of groups.values()) for (const { e, pts } of list) if (uphill.has(e.id)) up.push(pts);
+  if (up.length) painter.strokePolys(up, { color: UPHILL_COLOR, width: 0, px: 2, dash: [2.5, 2], cap: 'butt' });
+  // Flow arrows on gravity networks
+  if (scale >= 0.25) {
+    const step = 120 / scale, size = 4.5 / scale;
+    for (const [type, list] of groups) {
+      if (!PIPE_TYPES[type].gravity) continue;
+      const arrows = [];
+      for (const { pts } of list) {
+        const L = polylineLength(pts);
+        if (L * scale < 30) continue;
+        for (let s0 = Math.min(step / 2, L / 2); s0 < L; s0 += step) {
+          const p = pointAlong(pts, s0), nx = -p.ty, ny = p.tx;
+          const tip = { x: p.x + p.tx * size, y: p.y + p.ty * size }, bx = p.x - p.tx * size, by = p.y - p.ty * size;
+          arrows.push([{ x: bx + nx * size, y: by + ny * size }, tip, { x: bx - nx * size, y: by - ny * size }]);
+        }
+      }
+      if (!arrows.length) continue;
+      painter.strokePolys(arrows, { color: halo, width: 0, px: 3.6, join: 'miter', cap: 'butt' });
+      painter.strokePolys(arrows, { color: pipeColor(type, style), width: 0, px: 1.8, join: 'miter', cap: 'butt' });
+    }
+  }
+  // Manholes (sewers and storm drains: ends, junctions and every 70 m) and hydrants (water mains: every 90 m)
+  if (scale >= 0.45) {
+    const vis = (q) => !bounds || (q.x >= bounds.minX && q.x <= bounds.maxX && q.y >= bounds.minY && q.y <= bounds.maxY);
+    const seen = new Set();
+    for (const [type, list] of groups) {
+      if (type === 'culvert' || type === 'aqueduct') continue;
+      const color = pipeColor(type, style);
+      for (const { pts } of list) {
+        const L = polylineLength(pts);
+        if (type === 'water') {
+          const n = Math.floor(L / 90);
+          for (let k = 1; k <= n; k++) { const q = pointAlong(pts, (L * k) / (n + 1)); if (vis(q)) painter.circle(q.x, q.y, 2.4, { fill: UPHILL_COLOR, stroke: halo, px: 1 }); }
+          continue;
+        }
+        const marks = [pts[0], pts[pts.length - 1]];
+        const n = Math.floor(L / 70);
+        for (let k = 1; k <= n; k++) marks.push(pointAlong(pts, (L * k) / (n + 1)));
+        for (const q of marks) {
+          const key = `${Math.round(q.x * 4)},${Math.round(q.y * 4)}`;
+          if (seen.has(key) || !vis(q)) continue;
+          seen.add(key);
+          painter.circle(q.x, q.y, 2.8, { fill: halo, stroke: color, px: 1.3 });
+        }
+      }
+    }
+  }
+  // Outfalls: where a gravity network ends at the water
+  for (const { node, layer } of flowSinks(g)) {
+    if (!node || (bounds && (node.x < bounds.minX || node.x > bounds.maxX || node.y < bounds.minY || node.y > bounds.maxY))) continue;
+    if (!nearWater(doc.terrain, doc.roads, node.x, node.y)) continue;
+    const type = layer === 'sewer' ? 'sewer' : 'storm';
+    if (opts.only && !opts.only.has(type)) continue;
+    painter.circle(node.x, node.y, 6, { fill: pipeColor(type, style), stroke: halo, px: 2 });
+    painter.text('⇣', node.x, node.y, { size: 9, color: '#ffffff', weight: 700 });
+  }
+}
+
+/** Full scene for export. opts.underground draws the underground view (veiled surface and networks). */
 export function renderScene(painter, doc, buildings, scale, bounds, opts = {}) {
   renderTerrain(painter, doc, bounds, scale, { canvasFactory: opts.canvasFactory, maxSamples: opts.maxSamples || 1400 });
   renderRoads(painter, doc, scale, null);
   renderBuildings(painter, doc, buildings, scale, null);
   renderRoadLabels(painter, doc, scale, null);
+  if (opts.underground) { renderUndergroundVeil(painter, doc, bounds); renderUnderground(painter, doc, scale, null); }
   renderPlaces(painter, doc, scale, null);
   renderLabels(painter, doc, scale, null);
   if (doc.settings.showCompass) renderCompass(painter, bounds.maxX - 60 / scale, bounds.minY + 60 / scale, 28, scale, doc.settings.northBearing, STYLES[doc.settings.style] || STYLES.atlas);

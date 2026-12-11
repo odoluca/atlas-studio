@@ -122,6 +122,13 @@ export const PLACE_CATEGORIES = {
   construction:{ label: 'Construction',    glyph: '🚧', color: '#d08a1a', group: 'Industry & work' },
   office:      { label: 'Office',          glyph: '🏢', color: '#4f6a8a', group: 'Industry & work' },
   // Landmarks & nature
+  waterworks:  { label: 'Water treatment works', glyph: '💧', color: '#1f6fd1', group: 'Water & utilities' },
+  watertower:  { label: 'Water tower',     glyph: '🚰', color: '#2f7fd8', group: 'Water & utilities' },
+  reservoir:   { label: 'Covered reservoir', glyph: '▤', color: '#3a6fb8', group: 'Water & utilities' },
+  pumping:     { label: 'Pumping station', glyph: '⇑',  color: '#5a6c84', group: 'Water & utilities' },
+  sewage:      { label: 'Sewage treatment plant', glyph: '♻', color: '#3d8b37', group: 'Water & utilities' },
+  outfall:     { label: 'Outfall',         glyph: '⇣',  color: '#0d8a94', group: 'Water & utilities' },
+
   landmark:    { label: 'Landmark',        glyph: '★',  color: '#c79a2a', group: 'Landmarks & nature' },
   monument:    { label: 'Monument',        glyph: '🗿', color: '#8a7a5a', group: 'Landmarks & nature' },
   castle:      { label: 'Castle',          glyph: '🏰', color: '#7a6a4a', group: 'Landmarks & nature' },

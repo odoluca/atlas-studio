@@ -76,11 +76,16 @@ h3.sec:first-child { margin-top: 0; }
 #scaleBar { height: 6px; border: 2px solid #333; border-top: 0; width: 100px; }
 .hud-hint { left: 50%; transform: translateX(-50%); top: 12px; padding: 7px 14px; color: #3a3f47; white-space: nowrap; pointer-events: none; }
 .hud-hint:empty { display: none; }
+.hud-hint { max-width: calc(100% - 520px); overflow: hidden; text-overflow: ellipsis; }
 .hud { z-index: 2; }
 .hud-mode { right: 14px; top: 12px; display: flex; padding: 3px; gap: 2px; }
 .hud-mode button { border: 0; background: transparent; border-radius: 7px; padding: 5px 12px; cursor: pointer; font-weight: 600; color: var(--muted); }
 .hud-mode button:hover { background: var(--bg); color: var(--text); }
 .hud-mode button.active { background: var(--accent); color: #fff; }
+.hud-sep { width: 1px; background: var(--line); margin: 3px 3px; }
+.hud-mode button.ug { display: inline-flex; align-items: center; gap: 5px; }
+.hud-mode button.ug svg { width: 15px; height: 15px; }
+.hud-mode button.ug.active { background: #0d9aa5; }
 
 /* 3D view */
 .map3d { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }

@@ -1,7 +1,8 @@
 // Georeferenced exports: GeoJSON, OpenStreetMap XML, and an ESRI ASCII grid of the terrain.
-import { CELL, MAT, maskOutlines, isolines, cellRanges, TILE, TILE_M } from './terrain.js?v=2.3.0';
-import { roadGeometry } from './roads.js?v=2.3.0';
-import { chaikin, pointInPolygon, polygonArea } from './geom.js?v=2.3.0';
+import { CELL, MAT, maskOutlines, isolines, cellRanges, TILE, TILE_M } from './terrain.js?v=2.4.0';
+import { roadGeometry } from './roads.js?v=2.4.0';
+import { pipeDepth } from './underground.js?v=2.4.0';
+import { chaikin, pointInPolygon, polygonArea } from './geom.js?v=2.4.0';
 
 const M_PER_DEG = 111320;
 
@@ -27,6 +28,15 @@ const ROAD_TAGS = {
   rail: { railway: 'rail' },
   river: { waterway: 'river' },
 };
+/** Underground networks as OpenStreetMap tags. Gravity pipes are written in their direction of flow. */
+const PIPE_TAGS = {
+  water: { man_made: 'pipeline', substance: 'water', location: 'underground', usage: 'distribution' },
+  sewer: { man_made: 'pipeline', substance: 'sewage', location: 'underground' },
+  storm: { man_made: 'pipeline', substance: 'rainwater', location: 'underground' },
+  culvert: { waterway: 'stream', tunnel: 'culvert', layer: '-1' },
+  aqueduct: { man_made: 'pipeline', substance: 'water', location: 'underground', usage: 'transmission' },
+};
+const pipeTags = (g, e) => ({ ...PIPE_TAGS[e.type], name: e.name || undefined, diameter: Math.round(g.width(e) * 1000), depth: pipeDepth(e) });
 const MAT_TAGS = {
   [MAT.PARK]: { leisure: 'park' },
   [MAT.FOREST]: { natural: 'wood', landuse: 'forest' },
@@ -46,6 +56,7 @@ export const PLACE_TAGS = {
   church: { amenity: 'place_of_worship', religion: 'christian' }, mosque: { amenity: 'place_of_worship', religion: 'muslim' }, temple: { amenity: 'place_of_worship' }, cemetery: { landuse: 'cemetery' },
   hotel: { tourism: 'hotel' }, campsite: { tourism: 'camp_site' },
   industrial: { landuse: 'industrial' }, factory: { man_made: 'works' }, warehouse: { building: 'warehouse' }, port: { landuse: 'port' }, power: { power: 'plant' }, farm: { landuse: 'farmyard' }, mine: { landuse: 'quarry' }, construction: { landuse: 'construction' }, office: { office: 'yes' },
+  waterworks: { man_made: 'water_works' }, watertower: { man_made: 'water_tower' }, reservoir: { man_made: 'reservoir_covered' }, pumping: { man_made: 'pumping_station' }, sewage: { man_made: 'wastewater_plant' }, outfall: { man_made: 'outfall' },
   landmark: { tourism: 'attraction' }, monument: { historic: 'monument' }, castle: { historic: 'castle' }, lighthouse: { man_made: 'lighthouse' }, viewpoint: { tourism: 'viewpoint' }, peak: { natural: 'peak' }, cave: { natural: 'cave_entrance' }, waterfall: { waterway: 'waterfall' },
 };
 const LABEL_TAGS = { city: { place: 'city' }, district: { place: 'suburb' }, water: { place: 'locality', natural: 'water' }, park: { place: 'locality', leisure: 'park' } };
@@ -102,7 +113,7 @@ function nestRings(rings) {
 }
 
 function contentBounds(doc, buildings) {
-  const bs = [doc.terrain.bounds(), doc.roads.bounds()].filter(Boolean);
+  const bs = [doc.terrain.bounds(), doc.roads.bounds(), doc.underground?.bounds()].filter(Boolean);
   const pts = [...doc.places, ...doc.labels];
   if (pts.length) bs.push({ minX: Math.min(...pts.map((p) => p.x)), minY: Math.min(...pts.map((p) => p.y)), maxX: Math.max(...pts.map((p) => p.x)), maxY: Math.max(...pts.map((p) => p.y)) });
   void buildings;
@@ -128,6 +139,8 @@ export function toGeoJSON(doc, buildings) {
     for (let i = 0; i <= k; i++) { const a = (i / k) * Math.PI * 2; ring.push(geo(ra.node.x + Math.cos(a) * ra.r, ra.node.y + Math.sin(a) * ra.r)); }
     features.push({ type: 'Feature', properties: { layer: 'road', kind: ra.type, junction: 'roundabout', radius: ra.r, ...ROAD_TAGS[ra.type] }, geometry: { type: 'LineString', coordinates: ring } });
   }
+  const ug = doc.underground;
+  if (ug) for (const e of ug.edges.values()) features.push({ type: 'Feature', id: e.id, properties: { layer: 'underground', kind: e.type, ...pipeTags(ug, e) }, geometry: { type: 'LineString', coordinates: roadGeometry(ug, e).map((p) => geo(p.x, p.y)) } });
   for (const b of buildings || []) features.push({ type: 'Feature', properties: { layer: 'building', building: 'yes', 'building:levels': b.h, name: b.name || undefined, manual: b.manual ? true : undefined }, geometry: { type: 'Polygon', coordinates: [ring(b.pts)] } });
   for (const p of doc.places) features.push({ type: 'Feature', id: p.id, properties: { layer: 'place', kind: p.category, name: p.name || undefined, ...(PLACE_TAGS[p.category] || {}) }, geometry: { type: 'Point', coordinates: geo(p.x, p.y) } });
   for (const l of doc.labels) features.push({ type: 'Feature', id: l.id, properties: { layer: 'label', kind: l.kind, name: l.text, ...(LABEL_TAGS[l.kind] || {}) }, geometry: { type: 'Point', coordinates: geo(l.x, l.y) } });
@@ -168,6 +181,16 @@ export function toOSM(doc, buildings) {
     const pts = []; const k = 32;
     for (let i = 0; i < k; i++) { const a = (i / k) * Math.PI * 2; pts.push({ x: ra.node.x + Math.cos(a) * ra.r, y: ra.node.y + Math.sin(a) * ra.r }); }
     closedWay(pts, { ...ROAD_TAGS[ra.type], junction: 'roundabout' });
+  }
+  // Underground networks share their own junction nodes
+  const ug = doc.underground;
+  if (ug) {
+    const ugIds = new Map();
+    for (const n of ug.nodes.values()) ugIds.set(n.id, node(n.x, n.y));
+    for (const e of ug.edges.values()) {
+      const pts = roadGeometry(ug, e);
+      way([ugIds.get(e.a), ...pts.slice(1, -1).map((p) => node(p.x, p.y)), ugIds.get(e.b)], pipeTags(ug, e));
+    }
   }
   for (const b of buildings || []) closedWay(b.pts, { building: 'yes', 'building:levels': b.h, name: b.name || undefined });
   for (const p of doc.places) node(p.x, p.y, { ...(PLACE_TAGS[p.category] || { tourism: 'attraction' }), name: p.name || undefined });

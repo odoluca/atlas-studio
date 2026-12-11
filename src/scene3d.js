@@ -1,9 +1,10 @@
 // Geometry for the 3D view, as plain typed arrays (no Three.js here, so it runs under Node tests).
 // World coordinates are metres with y pointing south; the 3D frame is x east, y up, z south,
 // centred on `origin` so the numbers stay small. `hy(h)` maps a terrain height to 3D y.
-import { CELL, MAT } from './terrain.js?v=2.3.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.3.0';
-import { densify, hash2, strHash, polylineLength } from './geom.js?v=2.3.0';
+import { CELL, MAT } from './terrain.js?v=2.4.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.4.0';
+import { densify, hash2, strHash, polylineLength } from './geom.js?v=2.4.0';
+import { PIPE_TYPES, pipeDepth, offsetLaid } from './underground.js?v=2.4.0';
 
 /** 3D view options and their defaults (kept in preferences). */
 export const DEFAULT_3D = { relief: 1.5, hour: 15, shadows: true, trees: true, labels: true, contours: true, detail: 'normal' };
@@ -241,4 +242,35 @@ export function sunVector(hour, northBearingDeg = 0) {
   const nX = -Math.sin(b), nY = -Math.cos(b), eX = Math.cos(b), eY = -Math.sin(b);
   const hx = Math.cos(az) * nX + Math.sin(az) * eX, hz = Math.cos(az) * nY + Math.sin(az) * eY;
   return { x: hx * Math.cos(elev), y: Math.sin(elev), z: hz * Math.cos(elev) };
+}
+
+/**
+ * Underground pipes as tubes (indexed, render double-sided) laid `depth` metres below the ground.
+ * Thin pipes are drawn at least 0.7 m in radius so they read at map scale. colorOf(type) -> [r,g,b].
+ */
+export function pipeArrays(g, T, hy, origin, colorOf, sides = 8) {
+  const pos = [], col = [], idx = [];
+  for (const e of g.edges.values()) {
+    if (!PIPE_TYPES[e.type]) continue;
+    const pts = offsetLaid(e, densify(roadGeometry(g, e), 6), 2.4); // laid networks side by side under the street
+    if (pts.length < 2) continue;
+    const r = Math.max(0.7, g.width(e) / 2), depth = pipeDepth(e), c = colorOf(e.type);
+    const base = pos.length / 3;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      let tx = b.x - a.x, tz = b.y - a.y;
+      const L = Math.hypot(tx, tz) || 1; tx /= L; tz /= L;
+      const cy = hy(T.heightAt(p.x, p.y)) - depth - r;
+      for (let k = 0; k < sides; k++) {
+        const ang = (k / sides) * Math.PI * 2, cs = Math.cos(ang), sn = Math.sin(ang);
+        pos.push(p.x - origin.x - tz * r * cs, cy + r * sn, p.y - origin.y + tx * r * cs);
+        col.push(c[0], c[1], c[2]);
+      }
+    }
+    for (let i = 0; i < pts.length - 1; i++) for (let k = 0; k < sides; k++) {
+      const a0 = base + i * sides + k, a1 = base + i * sides + ((k + 1) % sides), b0 = a0 + sides, b1 = a1 + sides;
+      idx.push(a0, b0, a1, a1, b0, b1);
+    }
+  }
+  return { positions: new Float32Array(pos), colors: new Float32Array(col), indices: new Uint32Array(idx) };
 }

@@ -3,9 +3,10 @@
 // Loaded on demand the first time the 3D view opens. View only: editing stays in 2D.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.3.0';
-import { CanvasPainter, renderTerrain, renderRoads, renderRoadLabels, FONT } from './render.js?v=2.3.0';
-import { terrainGrid, skirtArrays, buildingArrays, treePoints, bridgeDecks, deckArrays, sunVector, WATER_Y } from './scene3d.js?v=2.3.0';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.4.0';
+import { CanvasPainter, renderTerrain, renderRoads, renderRoadLabels, FONT } from './render.js?v=2.4.0';
+import { terrainGrid, skirtArrays, buildingArrays, treePoints, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y } from './scene3d.js?v=2.4.0';
+import { pipeColor } from './underground.js?v=2.4.0';
 
 // Scene colours per map style (walls/roofs are lighter than the flat 2D footprints so they read in light and shade).
 const LOOK = {
@@ -131,13 +132,15 @@ export class View3D {
     const ground = new THREE.Mesh(gg, new THREE.MeshLambertMaterial({ map: this.groundTexture(doc, b, o, S) }));
     ground.receiveShadow = true; ground.castShadow = true;
     this.content.add(ground);
+    this.fade = [[ground, 0.16]]; this.treeMeshes = []; this.pipes = null;
 
     // Sides of the slab
     const baseY = Math.min(grid.minY, WATER_Y) - Math.max(20, D * 0.012);
     const sg = new THREE.BufferGeometry();
     sg.setAttribute('position', new THREE.BufferAttribute(skirtArrays(grid, baseY), 3));
     sg.computeVertexNormals();
-    this.content.add(new THREE.Mesh(sg, new THREE.MeshLambertMaterial({ color: L.earth, side: THREE.DoubleSide })));
+    const skirt = new THREE.Mesh(sg, new THREE.MeshLambertMaterial({ color: L.earth, side: THREE.DoubleSide }));
+    this.content.add(skirt); this.fade.push([skirt, 0.25]);
 
     // Sea-level water as a translucent slab (inset so its sides stay behind the ground's sides on land)
     if (grid.minY < WATER_Y) {
@@ -146,7 +149,7 @@ export class View3D {
       wg.translate(0, WATER_Y - depth / 2, 0);
       const water = new THREE.Mesh(wg, new THREE.MeshPhongMaterial({ color: L.water, transparent: true, opacity: L.waterOpacity, shininess: 90, specular: '#ffffff' }));
       water.receiveShadow = true;
-      this.content.add(water);
+      this.content.add(water); this.fade.push([water, 0.25]);
     }
 
     // Buildings
@@ -158,7 +161,7 @@ export class View3D {
       bg.computeVertexNormals();
       const mesh = new THREE.Mesh(bg, new THREE.MeshLambertMaterial({ vertexColors: true }));
       mesh.castShadow = mesh.receiveShadow = true;
-      this.content.add(mesh);
+      this.content.add(mesh); this.fade.push([mesh, 0.1]);
     }
 
     // Bridges where roads cross the sea
@@ -172,7 +175,20 @@ export class View3D {
       dg.computeVertexNormals();
       const mesh = new THREE.Mesh(dg, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
       mesh.receiveShadow = true;
-      this.content.add(mesh);
+      this.content.add(mesh); this.fade.push([mesh, 0.3]);
+    }
+
+    // Underground pipes (shown in the underground view)
+    if (doc.underground?.edges.size) {
+      const { positions, colors, indices } = pipeArrays(doc.underground, T, hy, origin, (t) => rgb(pipeColor(t, doc.settings.style)));
+      const pg = new THREE.BufferGeometry();
+      pg.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      pg.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      pg.setIndex(new THREE.BufferAttribute(indices, 1));
+      pg.computeVertexNormals();
+      this.pipes = new THREE.Mesh(pg, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+      this.pipes.visible = false;
+      this.content.add(this.pipes);
     }
 
     // Trees
@@ -239,7 +255,7 @@ export class View3D {
       if (t.kind === 0) meshF.setMatrixAt(iF++, m); else meshP.setMatrixAt(iP++, m);
     });
     meshF.count = nF; meshP.count = nP;
-    for (const mesh of [meshF, meshP, meshT]) { mesh.castShadow = true; mesh.receiveShadow = true; mesh.instanceMatrix.needsUpdate = true; mesh.computeBoundingSphere(); this.content.add(mesh); }
+    for (const mesh of [meshF, meshP, meshT]) { this.treeMeshes.push(mesh); mesh.castShadow = true; mesh.receiveShadow = true; mesh.instanceMatrix.needsUpdate = true; mesh.computeBoundingSphere(); this.content.add(mesh); }
   }
 
   addMarks(doc, hy, S) {
@@ -319,6 +335,23 @@ export class View3D {
     sh.bias = 0;
     sh.normalBias = texel * 0.05;
     this.sun.target.updateMatrixWorld();
+  }
+
+  /** Underground view: the surface turns see-through, trees hide and the pipes show. */
+  setUnderground(on) {
+    this.ugOn = !!on;
+    for (const [mesh, opacity] of this.fade || []) {
+      const m = mesh.material;
+      if (m.userData.base === undefined) m.userData.base = { transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite };
+      const b = m.userData.base;
+      m.transparent = on || b.transparent; m.opacity = on ? Math.min(b.opacity, opacity) : b.opacity; m.depthWrite = on ? false : b.depthWrite;
+      m.needsUpdate = true;
+      if (mesh.userData.cast === undefined) mesh.userData.cast = mesh.castShadow;
+      mesh.castShadow = on ? false : mesh.userData.cast;
+    }
+    for (const t of this.treeMeshes || []) t.visible = !on;
+    if (this.pipes) this.pipes.visible = !!on;
+    this.needsRender = true;
   }
 
   // ---------- Camera ----------

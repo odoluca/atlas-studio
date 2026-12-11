@@ -1,16 +1,17 @@
 // Atlas Studio editor: view, tools, panels, history, autosave, export.
-import { newDoc, serialize, deserialize, History } from './state.js?v=2.3.0';
-import { MAT } from './terrain.js?v=2.3.0';
-import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.3.0';
-import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.3.0';
-import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.3.0';
-import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.3.0';
-import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.3.0';
-import { makeExample } from './sample.js?v=2.3.0';
-import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.3.0';
-import { APP_VERSION } from './version.js?v=2.3.0';
-import { DEFAULT_3D } from './scene3d.js?v=2.3.0';
-import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea } from './geom.js?v=2.3.0';
+import { newDoc, serialize, deserialize, History } from './state.js?v=2.4.0';
+import { MAT } from './terrain.js?v=2.4.0';
+import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.4.0';
+import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.4.0';
+import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.4.0';
+import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.4.0';
+import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.4.0';
+import { makeExample } from './sample.js?v=2.4.0';
+import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.4.0';
+import { APP_VERSION } from './version.js?v=2.4.0';
+import { DEFAULT_3D } from './scene3d.js?v=2.4.0';
+import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, reverseEdge } from './underground.js?v=2.4.0';
+import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength } from './geom.js?v=2.4.0';
 
 const $ = (id) => document.getElementById(id);
 
@@ -25,6 +26,7 @@ const TOOLS = [
   { id: 'label', label: 'Label', key: 'L', icon: 'i-label' },
   { id: 'building', label: 'Building', key: 'N', icon: 'i-building' },
   { id: 'roundabout', label: 'Roundabout', key: 'O', icon: 'i-roundabout' },
+  { id: 'underground', label: 'Underground', key: 'U', icon: 'i-pipe' },
   { id: 'eraser', label: 'Eraser', key: 'E', icon: 'i-eraser' },
 ];
 
@@ -37,7 +39,8 @@ const DEFAULT_TS = {
   label: { kind: 'district', text: '' },
   building: { mode: 'rect', levels: 2, align: true, name: '' },
   roundabout: { radius: 14 },
-  eraser: { radius: 30, roads: true, places: true, labels: true, buildings: true },
+  underground: { type: 'water', name: '', depth: 0, snap: true, smooth: true, layWater: true, laySewer: true, layStorm: true, show: 'all' },
+  eraser: { radius: 30, roads: true, places: true, labels: true, buildings: true, pipes: true },
 };
 
 class App {
@@ -61,6 +64,7 @@ class App {
     this.dpr = window.devicePixelRatio || 1;
     this.is3D = false;
     this.view3d = null;
+    this.ugView = !!prefs.get('ugView', false);
     this.o3d = { ...DEFAULT_3D, ...(prefs.get('view3d', {}) || {}) };
     this.changeSeq = 0;
     this.autosaveTimer = null;
@@ -146,6 +150,7 @@ class App {
     if (!TOOLS.some((t) => t.id === id)) id = 'select';
     this.tool = id; this.draft = null;
     prefs.set('tool', id);
+    if (id === 'underground' && !this.ugView) this.setUnderground(true);
     for (const b of $('toolbar').children) b.classList.toggle('active', b.dataset.tool === id);
     this.renderToolSettings();
     this.updateHint();
@@ -165,7 +170,8 @@ class App {
       label: 'Click to add a label. Edit text, kind, size and angle in the Selection panel.',
       building: 'Drag a rectangle (aligned to the nearest road) or switch to Polygon and click corners. Automatic buildings keep clear of yours.',
       roundabout: 'Click a junction to add a roundabout; click it again to remove it. Set the radius in the tool settings.',
-      eraser: 'Drag to erase roads, places, labels and hand-drawn buildings. Use the Paint tool with Land to clear terrain paint.',
+      underground: 'Click to place points, double-click or Enter to finish, or drag freehand. Pipes join pipes of the same network only.',
+      eraser: 'Drag to erase roads, places, labels and hand-drawn buildings (pipes too in the underground view). Use the Paint tool with Land to clear terrain paint.',
     };
     $('hint').textContent = this.draft?.hint || hints[this.tool] || '';
     $('statusTool').textContent = TOOLS.find((t) => t.id === this.tool)?.label || '';
@@ -199,6 +205,8 @@ class App {
     $('zoomFit').onclick = () => this.fit();
     $('btnMode2d').onclick = () => this.set3D(false);
     $('btnMode3d').onclick = () => this.set3D(true);
+    $('btnUnderground').onclick = () => this.setUnderground(!this.ugView);
+    this.setUnderground(this.ugView, false);
     for (const tab of document.querySelectorAll('.panel .tab')) tab.onclick = () => this.showTab(tab.dataset.tab);
     window.addEventListener('keydown', (e) => this.onKey(e));
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') { this.space = false; this.canvas.style.cursor = this.tool === 'pan' ? 'grab' : this.tool === 'select' ? 'default' : 'crosshair'; } });
@@ -324,12 +332,28 @@ class App {
         { type: 'check', key: 'align', label: 'Align rectangle to nearest road' },
         { type: 'text', key: 'name', label: 'Name (optional)', placeholder: 'Name for the next building' },
         { type: 'info', html: 'Rectangle: press and drag. Circle: press at the centre and drag out the radius. Polygon: click each corner, then click the first corner, double-click or press <kbd>Enter</kbd> to close. Hand-drawn buildings are kept when automatic buildings regenerate, and automatic ones keep clear of them.' }); break;
+      case 'underground': schema.push(
+        { type: 'seg', key: 'show', label: 'Show', options: [['all', 'All'], ['water', 'Water'], ['sewer', 'Sewers'], ['storm', 'Storm']] },
+        { type: 'swatches', key: 'type', label: 'Draw',  options: Object.entries(PIPE_TYPES).map(([k, v]) => [k, v.label, v.color]) },
+        { type: 'text', key: 'name', label: 'Name (optional)', placeholder: 'e.g. Harbour Interceptor' },
+        { type: 'range', key: 'depth', label: 'Depth', min: 0, max: 30, step: 0.5, unit: ' m', zeroLabel: 'type default' },
+        { type: 'check', key: 'snap', label: 'Snap to the same network' },
+        { type: 'check', key: 'smooth', label: 'Smooth freehand strokes' },
+        { type: 'info', html: 'Draw like roads. Sewers, storm drains, culverts and aqueducts flow the way you draw them: arrows show the flow, and dashed red marks a stretch that runs uphill and needs pumping. Select a pipe to reverse its flow.' },
+        { type: 'section', label: 'Lay under streets' },
+        { type: 'check', key: 'layWater', label: 'Water mains' },
+        { type: 'check', key: 'laySewer', label: 'Sewers' },
+        { type: 'check', key: 'layStorm', label: 'Storm drains' },
+        { type: 'buttons', buttons: [{ label: 'Lay networks', cls: 'primary', onClick: () => this.layNetworks() }] },
+        { type: 'buttons', buttons: [{ label: 'Set flow downhill', onClick: () => this.orientAllFlow() }, { label: 'Remove laid', onClick: () => this.removeLaid() }] },
+        { type: 'info', html: 'Copies the streets into each ticked network, replacing pipes laid before (pipes you drew stay). Sewers drain to the sewage treatment plant and storm drains to the nearest water. A plant and a water tower are added if the map has none.' }); break;
       case 'eraser': schema.push(
         { type: 'range', key: 'radius', label: 'Brush size', min: 5, max: 300, step: 1, unit: ' m' },
         { type: 'check', key: 'roads', label: 'Erase roads' },
         { type: 'check', key: 'places', label: 'Erase places' },
         { type: 'check', key: 'labels', label: 'Erase labels' },
-        { type: 'check', key: 'buildings', label: 'Erase hand-drawn buildings' }); break;
+        { type: 'check', key: 'buildings', label: 'Erase hand-drawn buildings' },
+        { type: 'check', key: 'pipes', label: 'Erase pipes (in the underground view)' }); break;
       case 'select': schema.push({ type: 'info', html: 'Click to select. Drag a place or label to move it. Drag a road handle to reshape it; <kbd>Delete</kbd> removes the selected point or feature. <kbd>Ctrl+D</kbd> duplicates a place or label.' }); break;
       case 'pan': schema.push({ type: 'info', html: 'Drag to pan, scroll to zoom, <kbd>F</kbd> fits the map, <kbd>+</kbd>/<kbd>−</kbd> zoom. Hold <kbd>Space</kbd> with any tool to pan.' }); break;
     }
@@ -375,7 +399,7 @@ class App {
       { type: 'range', key: 'buildingDensity', label: 'Density', min: 0.4, max: 1.6, step: 0.05, pct: true },
       { type: 'info', html: 'Map-wide defaults. Buildings line roads marked “Generate buildings”, facing the street, set back from other roads and never on water, parks or forest. Select a road to give it its own style and density. Turning automatic buildings off freezes the current ones.' },
       { type: 'section', label: 'Map' },
-      { type: 'stats', rows: [['Roads', 'stRoads'], ['Buildings', 'stBuildings'], ['Places', 'stPlaces'], ['Labels', 'stLabels'], ['Terrain tiles', 'stTiles']] },
+      { type: 'stats', rows: [['Roads', 'stRoads'], ['Buildings', 'stBuildings'], ['Places', 'stPlaces'], ['Labels', 'stLabels'], ['Pipes', 'stPipes'], ['Terrain tiles', 'stTiles']] },
       { type: 'buttons', buttons: [{ label: 'Fit to map', onClick: () => this.fit() }, { label: 'Remove hidden roads', onClick: () => this.removeHiddenRoads() }] },
       { type: 'info', html: 'Roads left completely underneath a wider road (a street under a new avenue) are removed automatically when you draw roads or blocks. “Remove hidden roads” runs the same clean-up on demand, for example after reshaping.' },
     ];
@@ -422,6 +446,34 @@ class App {
         ...(sel.handle?.kind === 'pt' ? [{ type: 'buttons', buttons: [{ label: 'Split road here', onClick: () => this.splitAtHandle() }] }] : []),
         { type: 'info', html: 'Drag the circular handles to reshape. Double-click the road to insert a point. Select a handle and press <kbd>Delete</kbd> to remove it.' },
         { type: 'buttons', buttons: [{ label: chain.length > 1 && whole.wholeStreet ? 'Delete street' : 'Delete road', cls: 'danger', onClick: () => this.deleteSelection() }] },
+      ], e, set);
+    } else if (sel.kind === 'pipe') {
+      const g = this.doc.underground, e = g.edges.get(sel.id);
+      if (!e) { this.selection = null; return this.renderSelectionPanel(); }
+      const t = PIPE_TYPES[e.type];
+      const set = (k, v) => {
+        if (typeof v === 'number' && !Number.isFinite(v)) return;
+        const prev = { [k]: e[k] };
+        const apply = () => { e[k] = v; g.version++; this.markChanged(); };
+        apply();
+        this.history.push({ label: 'Edit pipe', undo: () => { Object.assign(e, prev); g.version++; this.markChanged(); }, redo: apply });
+        if (k === 'type') this.renderSelectionPanel();
+      };
+      const siblings = Object.entries(PIPE_TYPES).filter(([, v]) => v.layer === t.layer);
+      const pts = g.edgePoints(e), L = polylineLength(roadGeometry(g, e));
+      const T = this.doc.terrain, fall = T.heightAt(pts[0].x, pts[0].y) - T.heightAt(pts[pts.length - 1].x, pts[pts.length - 1].y);
+      const up = uphillPipes(g, T).get(e.id);
+      const flow = !t.gravity ? 'Pressurised: water can flow either way.' : up ? `<b style="color:#d9462f">Runs ${up.toFixed(1)} m uphill against its flow</b>: it needs a pumping station, or reverse it.` : fall >= 0 ? `Flows downhill, falling ${fall.toFixed(1)} m.` : `Rises ${(-fall).toFixed(1)} m, little enough to lay it deeper instead.`;
+      this.form(el, [
+        { type: 'section', label: `${t.label}${e.auto ? ' · laid under streets' : ''}` },
+        { type: 'text', key: 'name', label: 'Name', placeholder: 'Unnamed pipe' },
+        ...(siblings.length > 1 ? [{ type: 'seg', key: 'type', label: 'Type', options: siblings.map(([k, v]) => [k, v.label]) }] : []),
+        { type: 'range', key: 'depth', label: 'Depth', min: 0, max: 30, step: 0.5, unit: ' m', zeroLabel: `default (${t.depth} m)` },
+        { type: 'range', key: 'width', label: 'Diameter', min: 0, max: 5, step: 0.1, unit: ' m', zeroLabel: `default (${t.width} m)` },
+        { type: 'info', html: `${Math.round(L)} m long. ${flow}` },
+        { type: 'buttons', buttons: [...(t.gravity ? [{ label: 'Reverse flow', onClick: () => this.reversePipe(e.id) }] : []), ...(sel.handle?.kind === 'pt' ? [{ label: 'Split here', onClick: () => this.splitAtHandle() }] : [])] },
+        { type: 'info', html: 'Drag the circular handles to reshape; drag an end onto another pipe of the same network to join them. Double-click the pipe to insert a point.' },
+        { type: 'buttons', buttons: [{ label: 'Delete pipe', cls: 'danger', onClick: () => this.deleteSelection() }] },
       ], e, set);
     } else if (sel.kind === 'place') {
       const p = this.doc.places.find((x) => x.id === sel.id);
@@ -487,7 +539,7 @@ class App {
     this.invalidateTerrain(); this.dirty = true; this.scheduleAutosave();
   }
   contentBounds() {
-    const bs = [this.doc.terrain.bounds(), this.doc.roads.bounds()].filter(Boolean);
+    const bs = [this.doc.terrain.bounds(), this.doc.roads.bounds(), this.doc.underground.bounds()].filter(Boolean);
     const pts = [...this.doc.places, ...this.doc.labels];
     if (pts.length) bs.push({ minX: Math.min(...pts.map((p) => p.x)), minY: Math.min(...pts.map((p) => p.y)), maxX: Math.max(...pts.map((p) => p.x)), maxY: Math.max(...pts.map((p) => p.y)) });
     if (!bs.length) return null;
@@ -525,7 +577,7 @@ class App {
     this.updatePointer(e);
     const p = this.pointer;
     p.down = true; p.button = e.button; p.startSx = p.sx; p.startSy = p.sy; p.moved = false;
-    if (e.button === 1 || this.space || this.tool === 'pan' || (e.button === 2 && this.tool !== 'road')) { this.draft = { kind: 'pan', cx: this.view.cx, cy: this.view.cy }; this.canvas.style.cursor = 'grabbing'; return; }
+    if (e.button === 1 || this.space || this.tool === 'pan' || (e.button === 2 && this.tool !== 'road' && this.tool !== 'underground')) { this.draft = { kind: 'pan', cx: this.view.cx, cy: this.view.cy }; this.canvas.style.cursor = 'grabbing'; return; }
     if (e.button === 2) { if (this.draft?.kind === 'roadPts') { this.draft.pts.pop(); if (!this.draft.pts.length) this.draft = null; this.dirty = true; } return; }
     const h = this['down_' + this.tool];
     if (h) h.call(this, e);
@@ -557,7 +609,7 @@ class App {
   }
   onDouble(e) {
     this.updatePointer(e);
-    if (this.tool === 'road' && this.draft?.kind === 'roadPts') { this.finishRoad(); return; }
+    if ((this.tool === 'road' || this.tool === 'underground') && this.draft?.kind === 'roadPts') { this.finishRoad(); return; }
     if (this.tool === 'building' && this.draft?.kind === 'bPoly') { this.finishBuildingPoly(); return; }
     if (this.tool === 'select') this.selectDouble();
   }
@@ -609,13 +661,14 @@ class App {
     const result = fn();
     const after = this.featureSnapshot();
     this.history.push({ label, undo: () => this.restoreFeatures(before), redo: () => this.restoreFeatures(after) });
-    this.doc.roads.version++;
+    this.doc.roads.version++; this.doc.underground.version++;
     this.invalidateBuildings(); this.markChanged();
     return result;
   }
-  featureSnapshot() { return { roads: this.doc.roads.toJSON(), places: JSON.stringify(this.doc.places), labels: JSON.stringify(this.doc.labels), buildings: JSON.stringify(this.doc.buildings) }; }
+  featureSnapshot() { return { roads: this.doc.roads.toJSON(), underground: this.doc.underground.toJSON(), places: JSON.stringify(this.doc.places), labels: JSON.stringify(this.doc.labels), buildings: JSON.stringify(this.doc.buildings) }; }
   restoreFeatures(s) {
     this.doc.roads = RoadGraph.fromJSON(s.roads);
+    if (s.underground) this.doc.underground = RoadGraph.fromJSON(s.underground, PIPE_TYPES);
     this.doc.places = JSON.parse(s.places); this.doc.labels = JSON.parse(s.labels); this.doc.buildings = JSON.parse(s.buildings || '[]');
     this.selection = null;
   }
@@ -648,27 +701,31 @@ class App {
       const rx = dx * Math.cos(a) - dy * Math.sin(a), ry = dx * Math.sin(a) + dy * Math.cos(a);
       if (Math.abs(rx) < hw && Math.abs(ry) < size * 0.7) return { kind: 'label', id: l.id };
     }
-    for (const b of [...this.doc.buildings].reverse()) if (pointInPolygon(w.x, w.y, b.pts)) return { kind: 'building', id: b.id };
-    const g = this.doc.roads;
+    const kind = this.ugView ? 'pipe' : 'road';
+    if (!this.ugView) for (const b of [...this.doc.buildings].reverse()) if (pointInPolygon(w.x, w.y, b.pts)) return { kind: 'building', id: b.id };
+    const g = this.ugView ? this.doc.underground : this.doc.roads;
     const cands = [];
+    const only = this.ugView ? this.ugOnly() : null;
     for (const e of g.edges.values()) {
-      const pts = roadGeometry(g, e);
+      if (only && !only.has(e.type)) continue;
+      const pts = this.ugView ? pipeDrawGeometry(g, e, v.scale) : roadGeometry(g, e);
       const c = closestOnPolyline(w.x, w.y, pts);
-      const tol = Math.max(g.width(e) / 2 + 2, 7 / v.scale);
-      if (c && c.d2 < tol * tol) cands.push({ kind: 'road', id: e.id, d2: c.d2 });
+      const tol = Math.max(g.width(e) / 2 + 2, (this.ugView ? 5 : 7) / v.scale);
+      if (c && c.d2 < tol * tol) cands.push({ kind, id: e.id, d2: c.d2 });
     }
     if (!cands.length) return null;
     cands.sort((a, b) => a.d2 - b.d2);
-    // Clicking the same spot again cycles through overlapping roads (e.g. a street hidden under an avenue)
+    // Clicking the same spot again cycles through overlapping roads or pipes (e.g. a street hidden under an avenue)
     const sel = this.selection;
-    if (sel?.kind === 'road' && cands.length > 1) {
+    if (sel?.kind === kind && cands.length > 1) {
       const idx = cands.findIndex((c) => c.id === sel.id);
       if (idx >= 0) return { ...cands[(idx + 1) % cands.length], others: cands.length - 1 };
     }
     return { ...cands[0], others: cands.length - 1 };
   }
-  roadHandles(e) {
-    const g = this.doc.roads;
+  isLineSel(sel) { return sel?.kind === 'road' || sel?.kind === 'pipe'; }
+  graphOf(sel) { return sel?.kind === 'pipe' ? this.doc.underground : this.doc.roads; }
+  roadHandles(e, g = this.doc.roads) {
     const out = [{ kind: 'node', id: e.a, x: g.nodes.get(e.a).x, y: g.nodes.get(e.a).y }];
     e.pts.forEach((p, i) => out.push({ kind: 'pt', index: i, x: p.x, y: p.y }));
     out.push({ kind: 'node', id: e.b, x: g.nodes.get(e.b).x, y: g.nodes.get(e.b).y });
@@ -676,9 +733,9 @@ class App {
   }
   down_select() {
     const p = this.pointer, sel = this.selection;
-    if (sel?.kind === 'road') {
-      const e = this.doc.roads.edges.get(sel.id);
-      if (e) for (const h of this.roadHandles(e)) { const s = worldToScreen(this.view, h.x, h.y); if (dist2(s.x, s.y, p.sx, p.sy) < 10 * 10) { this.draft = { kind: 'dragHandle', handle: h, before: this.featureSnapshot() }; const had = sel.handle?.kind === 'pt'; sel.handle = h; if ((h.kind === 'pt') !== had) this.renderSelectionPanel(); this.dirty = true; return; } }
+    if (this.isLineSel(sel)) {
+      const g = this.graphOf(sel), e = g.edges.get(sel.id);
+      if (e) for (const h of this.roadHandles(e, g)) { const s = worldToScreen(this.view, h.x, h.y); if (dist2(s.x, s.y, p.sx, p.sy) < 10 * 10) { this.draft = { kind: 'dragHandle', handle: h, before: this.featureSnapshot() }; const had = sel.handle?.kind === 'pt'; sel.handle = h; if ((h.kind === 'pt') !== had) this.renderSelectionPanel(); this.dirty = true; return; } }
       if (sel.handle?.kind === 'pt') { sel.handle = null; this.renderSelectionPanel(); }
       sel.handle = null;
     }
@@ -690,7 +747,7 @@ class App {
     }
     const hit = this.hitTest(p.sx, p.sy);
     if (!hit) { this.select(null); return; }
-    if (!sel || sel.id !== hit.id) { this.select(hit); if (hit.others) this.toast(`${hit.others + 1} roads here – click again to select the next one`); }
+    if (!sel || sel.id !== hit.id) { this.select(hit); if (hit.others) this.toast(`${hit.others + 1} ${hit.kind === 'pipe' ? 'pipes' : 'roads'} here – click again to select the next one`); }
     if (hit.kind === 'place' || hit.kind === 'label') {
       const f = (hit.kind === 'place' ? this.doc.places : this.doc.labels).find((x) => x.id === hit.id);
       this.draft = { kind: 'dragFeature', f, ox: f.x - p.x, oy: f.y - p.y, startX: f.x, startY: f.y };
@@ -707,10 +764,10 @@ class App {
     else if (d?.kind === 'dragRadius') { const b = this.doc.buildings.find((x) => x.id === this.selection.id); if (b) { b.r = Math.max(2, dist(p.x, p.y, b.cx, b.cy)); b.pts = this.circlePts(b.cx, b.cy, b.r); } }
     else if (d?.kind === 'dragCorner') { const b = this.doc.buildings.find((x) => x.id === this.selection.id); if (b) { b.pts[d.index].x = p.x; b.pts[d.index].y = p.y; } }
     else if (d?.kind === 'dragHandle') {
-      const e = this.doc.roads.edges.get(this.selection.id);
+      const g = this.graphOf(this.selection), e = g.edges.get(this.selection.id);
       if (!e) return;
-      if (d.handle.kind === 'node') { const t = this.doc.roads.snapTargetForNode(d.handle.id, p.x, p.y, 12 / this.view.scale + 4); d.snapTarget = t; this.doc.roads.moveNode(d.handle.id, t ? t.x : p.x, t ? t.y : p.y); }
-      else { e.pts[d.handle.index].x = p.x; e.pts[d.handle.index].y = p.y; this.doc.roads.version++; }
+      if (d.handle.kind === 'node') { const t = g.snapTargetForNode(d.handle.id, p.x, p.y, 12 / this.view.scale + 4); d.snapTarget = t; g.moveNode(d.handle.id, t ? t.x : p.x, t ? t.y : p.y); }
+      else { e.pts[d.handle.index].x = p.x; e.pts[d.handle.index].y = p.y; g.version++; }
       d.handle.x = p.x; d.handle.y = p.y;
     }
   }
@@ -723,16 +780,16 @@ class App {
     } else if ((d?.kind === 'dragHandle' || d?.kind === 'dragBuilding' || d?.kind === 'dragCorner' || d?.kind === 'dragRadius') && p.moved) {
       let sel = this.selection;
       if (d.kind === 'dragHandle' && d.handle.kind === 'node' && d.snapTarget) {
-        const edgeIdBefore = sel.id;
-        const node = this.doc.roads.connectNode(d.handle.id, d.snapTarget);
+        const edgeIdBefore = sel.id, g = this.graphOf(sel), kind = sel.kind;
+        const node = g.connectNode(d.handle.id, d.snapTarget);
         if (node) {
-          const e = this.doc.roads.edges.get(edgeIdBefore) || this.doc.roads.edgesAt(node.id)[0];
-          sel = e ? { kind: 'road', id: e.id } : null;
-          this.toast('Roads connected');
+          const e = g.edges.get(edgeIdBefore) || g.edgesAt(node.id)[0];
+          sel = e ? { kind, id: e.id } : null;
+          this.toast(kind === 'pipe' ? 'Pipes connected' : 'Roads connected');
         }
       }
       const after = this.featureSnapshot(), before = d.before;
-      this.history.push({ label: d.kind === 'dragHandle' ? (d.snapTarget ? 'Connect roads' : 'Reshape road') : d.kind === 'dragBuilding' ? 'Move building' : d.kind === 'dragRadius' ? 'Resize building' : 'Reshape building', undo: () => this.restoreFeatures(before), redo: () => this.restoreFeatures(after) });
+      this.history.push({ label: d.kind === 'dragHandle' ? (this.selection?.kind === 'pipe' ? (d.snapTarget ? 'Connect pipes' : 'Reshape pipe') : d.snapTarget ? 'Connect roads' : 'Reshape road') : d.kind === 'dragBuilding' ? 'Move building' : d.kind === 'dragRadius' ? 'Resize building' : 'Reshape building', undo: () => this.restoreFeatures(before), redo: () => this.restoreFeatures(after) });
       this.selection = sel; this.renderSelectionPanel();
       this.invalidateBuildings(); this.markChanged();
     }
@@ -740,13 +797,15 @@ class App {
   }
   splitAtHandle() {
     const sel = this.selection;
-    if (sel?.kind !== 'road' || sel.handle?.kind !== 'pt') return;
+    if (!this.isLineSel(sel) || sel.handle?.kind !== 'pt') return;
+    const kind = sel.kind;
     let node = null;
-    this.withFeatureHistory('Split road', () => { node = this.doc.roads.splitAtPoint(sel.id, sel.handle.index); });
+    this.withFeatureHistory(kind === 'pipe' ? 'Split pipe' : 'Split road', () => { node = this.graphOf(sel).splitAtPoint(sel.id, sel.handle.index); });
     if (!node) return;
-    const e = [...this.doc.roads.edges.values()].find((x) => x.b === node.id) || [...this.doc.roads.edges.values()].find((x) => x.a === node.id);
-    this.select(e ? { kind: 'road', id: e.id } : null);
-    this.toast('Road split. Select a piece and tick Tunnel.');
+    const g = this.graphOf(sel); // history snapshots may have replaced the graph object
+    const e = [...g.edges.values()].find((x) => x.b === node.id) || [...g.edges.values()].find((x) => x.a === node.id);
+    this.select(e ? { kind, id: e.id } : null);
+    this.toast(kind === 'pipe' ? 'Pipe split' : 'Road split. Select a piece and tick Tunnel.');
   }
   selectDouble() {
     const sel = this.selection, p = this.pointer;
@@ -760,10 +819,10 @@ class App {
       this.selection = sel; this.renderSelectionPanel();
       return;
     }
-    if (sel?.kind !== 'road') return;
-    const e = this.doc.roads.edges.get(sel.id);
+    if (!this.isLineSel(sel)) return;
+    const e = this.graphOf(sel).edges.get(sel.id);
     if (!e) return;
-    const pts = this.doc.roads.edgePoints(e);
+    const pts = this.graphOf(sel).edgePoints(e);
     const c = closestOnPolyline(p.x, p.y, pts);
     if (!c) return;
     this.withFeatureHistory('Insert point', () => { e.pts.splice(c.seg, 0, { x: c.x, y: c.y }); });
@@ -779,6 +838,12 @@ class App {
       const ids = prefs.get('wholeStreet', true) ? this.doc.roads.streetChain(sel.id) : [sel.id];
       this.withFeatureHistory(ids.length > 1 ? 'Delete street' : 'Delete road', () => { const ends = new Set(); for (const id of ids) { const ed = this.doc.roads.edges.get(id); if (ed) { ends.add(ed.a); ends.add(ed.b); } this.doc.roads.removeEdge(id, false); } for (const n of ends) this.doc.roads.healNode(n); });
       this.select(null);
+    } else if (sel.kind === 'pipe') {
+      const e = this.doc.underground.edges.get(sel.id);
+      if (!e) return;
+      if (sel.handle?.kind === 'pt') { this.withFeatureHistory('Delete point', () => e.pts.splice(sel.handle.index, 1)); this.selection = { kind: 'pipe', id: sel.id }; this.renderSelectionPanel(); return; }
+      this.withFeatureHistory('Delete pipe', () => this.doc.underground.removeEdge(sel.id));
+      this.select(null);
     } else if (sel.kind === 'building') {
       const b = this.doc.buildings.find((x) => x.id === sel.id);
       if (!b) return;
@@ -789,7 +854,7 @@ class App {
   }
   duplicateSelection() {
     const sel = this.selection;
-    if (!sel || sel.kind === 'road') return;
+    if (!sel || this.isLineSel(sel)) return;
     if (sel.kind === 'building') {
       const b = this.doc.buildings.find((x) => x.id === sel.id);
       if (!b) return;
@@ -902,10 +967,16 @@ class App {
   buildingCentroid(b) { let x = 0, y = 0; for (const q of b.pts) { x += q.x; y += q.y; } return { x: x / b.pts.length, y: y / b.pts.length }; }
 
   // ---------- Tools: road ----------
+  /** The line tool in use: the Road tool on the road graph or the Underground tool on the pipe graph. */
+  lineCtx() {
+    if (this.tool === 'underground') { const ts = this.ts.underground, g = this.doc.underground; return { ts, g, layer: g.layerOfType(ts.type) }; }
+    const ts = this.ts.road, g = this.doc.roads;
+    return { ts, g, layer: g.layerOfType(ts.type) };
+  }
   snapPoint(x, y) {
-    const ts = this.ts.road;
+    const { ts, g, layer } = this.lineCtx();
     if (!ts.snap) return { x, y };
-    const near = this.doc.roads.nearest(x, y, 12 / this.view.scale + 4, null, ROAD_TYPES[ts.type]?.water ? 'water' : 'road');
+    const near = g.nearest(x, y, 12 / this.view.scale + 4, null, layer);
     return near ? { x: near.x, y: near.y, snapped: true } : { x, y };
   }
   down_road() {
@@ -944,14 +1015,23 @@ class App {
     if (d?.kind === 'roadPts' && d.pts.length >= 2) this.commitRoad(d.pts, false);
     this.draft = null; this.updateHint(); this.dirty = true;
   }
+  down_underground() { this.down_road(); }
+  move_underground() { this.move_road(); }
+  up_underground() { this.up_road(); }
   commitRoad(pts, freehand) {
-    const ts = this.ts.road;
+    const ts = this.lineCtx().ts;
     const tol = freehand ? Math.max(2, 4 / this.view.scale) : 0;
     let points = freehand ? simplify(pts, tol) : pts;
     if (freehand && ts.smooth && points.length > 2) {
       // Keep the end points, smooth interior with a light pass
       const sm = points.map((q, i) => (i === 0 || i === points.length - 1) ? q : { x: (points[i - 1].x + 2 * q.x + points[i + 1].x) / 4, y: (points[i - 1].y + 2 * q.y + points[i + 1].y) / 4 });
       points = sm;
+    }
+    if (this.tool === 'underground') {
+      const made = this.withFeatureHistory('Draw pipe', () => { const g = this.doc.underground; return g.addRoad(points, { type: ts.type, name: ts.name, depth: ts.depth || 0 }, { snap: ts.snap ? 12 / this.view.scale + 4 : 0.5 }).filter((e) => g.edges.has(e.id)); });
+      if (made.length) this.select({ kind: 'pipe', id: made[0].id });
+      this.renderMapPanel();
+      return;
     }
     let removed = 0;
     const created = this.withFeatureHistory('Draw road', () => { const c = this.doc.roads.addRoad(points, { type: ts.type, name: ts.name, zoned: ts.zoned && ROAD_TYPES[ts.type].zoned && !ts.tunnel, bstyle: ts.bstyle, bdensity: ts.bdensity, tunnel: ts.tunnel }, { snap: ts.snap ? 12 / this.view.scale + 4 : 0.5 }); removed = this.pruneHiddenRoads(); return c.filter((e) => this.doc.roads.edges.has(e.id)); });
@@ -1087,7 +1167,8 @@ class App {
   }
   eraseAt(x, y) {
     const ts = this.ts.eraser, d = this.draft, r = ts.radius;
-    if (ts.roads && this.doc.roads.eraseCircle(x, y, r)) d.changed = true;
+    if (ts.roads && !this.ugView && this.doc.roads.eraseCircle(x, y, r)) d.changed = true;
+    if (ts.pipes && this.ugView && this.doc.underground.eraseCircle(x, y, r)) d.changed = true;
     if (ts.places) { const n = this.doc.places.length; this.doc.places = this.doc.places.filter((p) => dist2(p.x, p.y, x, y) > r * r); if (this.doc.places.length !== n) d.changed = true; }
     if (ts.labels) { const n = this.doc.labels.length; this.doc.labels = this.doc.labels.filter((p) => dist2(p.x, p.y, x, y) > r * r); if (this.doc.labels.length !== n) d.changed = true; }
     if (ts.buildings) { const n = this.doc.buildings.length; this.doc.buildings = this.doc.buildings.filter((b) => !b.pts.some((q) => dist2(q.x, q.y, x, y) <= r * r) && !pointInPolygon(x, y, b.pts)); if (this.doc.buildings.length !== n) d.changed = true; }
@@ -1209,6 +1290,7 @@ class App {
     renderRoads(painter, this.doc, v.scale, bounds);
     renderBuildings(painter, this.doc, this.allBuildings(), v.scale, bounds);
     renderRoadLabels(painter, this.doc, v.scale, bounds);
+    if (this.ugView) { renderUndergroundVeil(painter, this.doc, bounds); renderUnderground(painter, this.doc, v.scale, bounds, { only: this.ugOnly() }); }
     renderPlaces(painter, this.doc, v.scale, bounds);
     renderLabels(painter, this.doc, v.scale, bounds);
     this.drawOverlay(painter, S);
@@ -1220,13 +1302,13 @@ class App {
     const sel = this.selection;
     const acc = S.selection;
     // selection
-    if (sel?.kind === 'road') {
-      const e = g.edges.get(sel.id);
+    if (this.isLineSel(sel)) {
+      const lg = this.graphOf(sel), e = lg.edges.get(sel.id);
       if (e) {
-        const chain = prefs.get('wholeStreet', true) ? g.streetChain(e.id) : [e.id];
-        if (chain.length > 1) painter.strokePolys(chain.filter((id) => id !== e.id).map((id) => roadGeometry(g, g.edges.get(id))), { color: acc, width: g.width(e) + 6 / v.scale, minPx: 6, alpha: 0.16 });
-        painter.strokePolys([roadGeometry(g, e)], { color: acc, width: g.width(e) + 6 / v.scale, minPx: 6, alpha: 0.35 });
-        for (const h of this.roadHandles(e)) { const active = sel.handle && ((h.kind === 'node' && sel.handle.id === h.id) || (h.kind === 'pt' && sel.handle.kind === 'pt' && sel.handle.index === h.index)); painter.circle(h.x, h.y, active ? 6 : 4.5, { fill: active ? acc : '#fff', stroke: acc, px: 2 }); }
+        const chain = sel.kind === 'road' && prefs.get('wholeStreet', true) ? lg.streetChain(e.id) : [e.id];
+        if (chain.length > 1) painter.strokePolys(chain.filter((id) => id !== e.id).map((id) => roadGeometry(lg, lg.edges.get(id))), { color: acc, width: lg.width(e) + 6 / v.scale, minPx: 6, alpha: 0.16 });
+        painter.strokePolys([sel.kind === 'pipe' ? pipeDrawGeometry(lg, e, v.scale) : roadGeometry(lg, e)], { color: acc, width: lg.width(e) + 6 / v.scale, minPx: 6, alpha: 0.35 });
+        for (const h of this.roadHandles(e, lg)) { const active = sel.handle && ((h.kind === 'node' && sel.handle.id === h.id) || (h.kind === 'pt' && sel.handle.kind === 'pt' && sel.handle.index === h.index)); painter.circle(h.x, h.y, active ? 6 : 4.5, { fill: active ? acc : '#fff', stroke: acc, px: 2 }); }
       }
     } else if (sel?.kind === 'place') { const f = this.doc.places.find((x) => x.id === sel.id); if (f) painter.circle(f.x, f.y, 14, { stroke: acc, px: 2 }); }
     else if (sel?.kind === 'label') { const f = this.doc.labels.find((x) => x.id === sel.id); if (f) painter.circle(f.x, f.y, 6, { stroke: acc, px: 2 }); }
@@ -1257,7 +1339,7 @@ class App {
     if (d?.kind === 'dragHandle' && d.snapTarget) painter.circle(d.snapTarget.x, d.snapTarget.y, 9, { stroke: acc, px: 2.5 });
     // hover
     if (this.tool === 'select' && this.hover && !p.down && (!sel || sel.id !== this.hover.id)) {
-      if (this.hover.kind === 'road') { const e = g.edges.get(this.hover.id); if (e) painter.strokePolys([roadGeometry(g, e)], { color: acc, width: g.width(e) + 4 / v.scale, minPx: 4, alpha: 0.18 }); }
+      if (this.isLineSel(this.hover)) { const hg = this.graphOf(this.hover), e = hg.edges.get(this.hover.id); if (e) painter.strokePolys([this.hover.kind === 'pipe' ? pipeDrawGeometry(hg, e, v.scale) : roadGeometry(hg, e)], { color: acc, width: hg.width(e) + 4 / v.scale, minPx: 4, alpha: 0.18 }); }
       if (this.hover.kind === 'building') { const b = this.doc.buildings.find((x) => x.id === this.hover.id); if (b) painter.fillPolys([b.pts], acc, { alpha: 0.15 }); }
     }
     // brushes
@@ -1271,9 +1353,9 @@ class App {
       if (this.tool === 'terrain' && ts.hardness < 1) { ctx.beginPath(); ctx.arc(s.x, s.y, r * ts.hardness, 0, Math.PI * 2); ctx.setLineDash([4, 4]); ctx.strokeStyle = acc; ctx.globalAlpha = 0.6; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; }
     }
     // road draft
-    if (this.tool === 'road') {
-      const ts = this.ts.road;
-      const w = ROAD_TYPES[ts.type].width;
+    if (this.tool === 'road' || this.tool === 'underground') {
+      const ts = this.lineCtx().ts, pipe = this.tool === 'underground';
+      const w = pipe ? Math.max(PIPE_TYPES[ts.type].width, PIPE_TYPES[ts.type].px / v.scale) : ROAD_TYPES[ts.type].width;
       if (d && (d.kind === 'roadPts' || d.kind === 'roadFree' || d.kind === 'roadStart')) {
         const pts = d.pts.slice();
         if (d.kind === 'roadPts' && d.cursor) pts.push({ x: d.cursor.x, y: d.cursor.y });
@@ -1306,8 +1388,92 @@ class App {
     $('scaleBar').style.width = nice * v.scale + 'px';
     $('scaleText').textContent = nice >= 1000 ? nice / 1000 + ' km' : nice + ' m';
     $('statusInfo').textContent = `${this.doc.roads.edges.size} roads · ${this.buildings.length} buildings · zoom ${v.scale.toFixed(2)} px/m`;
-    const stats = { stRoads: this.doc.roads.edges.size, stBuildings: this.buildings.length + this.doc.buildings.length, stPlaces: this.doc.places.length, stLabels: this.doc.labels.length, stTiles: this.doc.terrain.tiles.size };
+    const stats = { stRoads: this.doc.roads.edges.size, stBuildings: this.buildings.length + this.doc.buildings.length, stPlaces: this.doc.places.length, stLabels: this.doc.labels.length, stPipes: this.doc.underground.edges.size, stTiles: this.doc.terrain.tiles.size };
     for (const [id, val] of Object.entries(stats)) { const el = $(id); if (el && el.textContent !== String(val)) el.textContent = val; }
+  }
+
+  // ---------- Underground ----------
+  /** Show or hide the underground networks (2D: veiled surface; 3D: see-through ground). */
+  setUnderground(on, persist = true) {
+    this.ugView = !!on;
+    if (persist) prefs.set('ugView', this.ugView);
+    const b = $('btnUnderground');
+    b.classList.toggle('active', this.ugView); b.setAttribute('aria-pressed', String(this.ugView));
+    if (!this.ugView && this.selection?.kind === 'pipe') this.select(null);
+    if (this.ugView && (this.selection?.kind === 'road' || this.selection?.kind === 'building')) this.select(null);
+    this.hover = null;
+    this.view3d?.setUnderground(this.ugView);
+    this.dirty = true;
+  }
+  /** Pipe types shown by the underground view's Show filter, or null for all. */
+  ugOnly() {
+    const show = this.ts.underground.show;
+    return show === 'water' ? new Set(['water', 'aqueduct']) : show === 'sewer' ? new Set(['sewer']) : show === 'storm' ? new Set(['storm', 'culvert']) : null;
+  }
+  /** Sewer outlet: the sewage plant if the map has one, else the lowest sewer node by the water. */
+  sewerOutlet(addPlant) {
+    const g = this.doc.underground, T = this.doc.terrain;
+    const plant = this.doc.places.find((p) => p.category === 'sewage');
+    if (plant) return { node: nearestNode(g, 'sewer', plant.x, plant.y), added: false };
+    const shore = waterOutlets(g, T, this.doc.roads, 'sewer');
+    const node = lowestNode(g, T, 'sewer', shore.length ? shore : null);
+    if (node && addPlant) { this.doc.places.push({ id: uid('p'), x: node.x, y: node.y, name: 'Sewage works', category: 'sewage' }); return { node, added: true }; }
+    return { node, added: false };
+  }
+  stormOutlets() {
+    const g = this.doc.underground, T = this.doc.terrain;
+    const outs = waterOutlets(g, T, this.doc.roads, 'storm');
+    if (outs.length) return outs;
+    const lo = lowestNode(g, T, 'storm');
+    return lo ? [lo.id] : [];
+  }
+  layNetworks() {
+    const ts = this.ts.underground;
+    const kinds = [ts.layWater && 'water', ts.laySewer && 'sewer', ts.layStorm && 'storm'].filter(Boolean);
+    if (!kinds.length) { this.toast('Tick at least one network to lay.'); return; }
+    if (!this.doc.roads.edges.size) { this.toast('Draw some streets first: the networks follow them.'); return; }
+    const added = [];
+    let n = 0;
+    this.withFeatureHistory('Lay networks', () => {
+      const g = this.doc.underground, T = this.doc.terrain;
+      n = layUnderStreets(this.doc.roads, g, kinds);
+      if (kinds.includes('sewer')) { const o = this.sewerOutlet(true); if (o.added) added.push('a sewage treatment plant'); if (o.node) orientFlow(g, T, 'sewer', [o.node.id]); }
+      if (kinds.includes('storm')) orientFlow(g, T, 'storm', this.stormOutlets());
+      if (kinds.includes('water') && !this.doc.places.some((p) => ['waterworks', 'watertower', 'reservoir'].includes(p.category))) {
+        const hi = highestNode(g, T, 'water');
+        if (hi) { this.doc.places.push({ id: uid('p'), x: hi.x, y: hi.y, name: 'Water tower', category: 'watertower' }); added.push('a water tower'); }
+      }
+    });
+    if (!this.ugView) this.setUnderground(true);
+    this.renderMapPanel();
+    const pumped = uphillPipes(this.doc.underground, this.doc.terrain).size;
+    this.toast(`Laid ${n} pipes${added.length ? `, added ${added.join(' and ')}` : ''}${pumped ? ` · ${pumped} need pumping (dashed red)` : ''}`);
+  }
+  /** Point sewers at the sewage plant and storm drains at the water, for drawn and laid pipes alike. */
+  orientAllFlow() {
+    const g = this.doc.underground, T = this.doc.terrain;
+    if (![...g.edges.values()].some((e) => PIPE_TYPES[e.type]?.gravity)) { this.toast('No sewers, drains, culverts or aqueducts yet.'); return; }
+    let reversed = 0;
+    this.withFeatureHistory('Set flow', () => {
+      const o = this.sewerOutlet(false);
+      if (o.node) reversed += orientFlow(g, T, 'sewer', [o.node.id]);
+      reversed += orientFlow(g, T, 'storm', this.stormOutlets());
+      reversed += orientFlow(g, T, 'water', []); // aqueducts: simply downhill
+    });
+    this.toast(reversed ? `Reversed ${reversed} pipe${reversed > 1 ? 's' : ''}` : 'All pipes already flow the right way');
+  }
+  removeLaid() {
+    const g = this.doc.underground;
+    const ids = [...g.edges.values()].filter((e) => e.auto).map((e) => e.id);
+    if (!ids.length) { this.toast('No laid pipes to remove.'); return; }
+    this.withFeatureHistory('Remove laid pipes', () => { for (const id of ids) this.doc.underground.removeEdge(id, false); });
+    if (this.selection?.kind === 'pipe') this.select(null);
+    this.renderMapPanel();
+    this.toast(`Removed ${ids.length} laid pipes`);
+  }
+  reversePipe(id) {
+    this.withFeatureHistory('Reverse flow', () => { const e = this.doc.underground.edges.get(id); if (e) reverseEdge(e); });
+    this.selection = { kind: 'pipe', id }; this.renderSelectionPanel();
   }
 
   // ---------- 3D view ----------
@@ -1318,7 +1484,7 @@ class App {
       if (!this.view3d) {
         this._3dLoading = true;
         this.status('Loading 3D view…');
-        try { const { View3D } = await import('./view3d.js?v=2.3.0'); this.view3d = new View3D($('canvasWrap')); }
+        try { const { View3D } = await import('./view3d.js?v=2.4.0'); this.view3d = new View3D($('canvasWrap')); }
         catch (e) { console.error(e); this.toast('The 3D view is not available in this browser: ' + (e.message || e)); return; }
         finally { this._3dLoading = false; }
       }
@@ -1350,7 +1516,7 @@ class App {
   rebuild3D() {
     this.updateBuildings();
     this._3dKey = this.scene3DKey();
-    try { this.view3d.build(this.doc, this.allBuildings(), { ...this.o3d, bounds: this.exportBounds(), view: this.view }); }
+    try { this.view3d.build(this.doc, this.allBuildings(), { ...this.o3d, bounds: this.exportBounds(), view: this.view }); this.view3d.setUnderground(this.ugView); }
     catch (e) { console.error(e); this.toast('3D view failed: ' + e.message); }
     this._3dBuilt = performance.now();
   }
@@ -1406,7 +1572,7 @@ class App {
     ctx.fillStyle = S.land; ctx.fillRect(0, 0, w, h);
     const painter = new CanvasPainter(ctx, view);
     this.updateBuildings();
-    renderScene(painter, this.doc, this.allBuildings(), scale, b, { canvasFactory: (cw, ch) => { const c = document.createElement('canvas'); c.width = cw; c.height = ch; return c; }, maxSamples: 1400 });
+    renderScene(painter, this.doc, this.allBuildings(), scale, b, { canvasFactory: (cw, ch) => { const c = document.createElement('canvas'); c.width = cw; c.height = ch; return c; }, maxSamples: 1400, underground: this.ugView });
     cv.toBlob((blob) => { download(`${slug(this.doc.name)}.png`, blob); this.toast(`PNG exported (${w} × ${h})`); }, 'image/png');
   }
   freshBuildings() { this.updateBuildings(); return this.allBuildings(); }
@@ -1422,7 +1588,7 @@ class App {
     const painter = new SvgPainter(b, scale);
     const S = STYLES[this.doc.settings.style] || STYLES.atlas;
     this.updateBuildings();
-    renderScene(painter, this.doc, this.allBuildings(), scale, b, { canvasFactory: (cw, ch) => { const c = document.createElement('canvas'); c.width = cw; c.height = ch; return c; }, maxSamples: 1000 });
+    renderScene(painter, this.doc, this.allBuildings(), scale, b, { canvasFactory: (cw, ch) => { const c = document.createElement('canvas'); c.width = cw; c.height = ch; return c; }, maxSamples: 1000, underground: this.ugView });
     download(`${slug(this.doc.name)}.svg`, new Blob([painter.toString(S.land)], { type: 'image/svg+xml' }));
     this.toast('SVG exported');
   }

@@ -1,6 +1,7 @@
 // Document model, serialization, and undo history.
-import { Terrain } from './terrain.js?v=2.3.0';
-import { RoadGraph } from './roads.js?v=2.3.0';
+import { Terrain } from './terrain.js?v=2.4.0';
+import { RoadGraph } from './roads.js?v=2.4.0';
+import { PIPE_TYPES, newUnderground } from './underground.js?v=2.4.0';
 
 export const FORMAT_VERSION = 2;
 
@@ -28,6 +29,7 @@ export function newDoc(name = 'Untitled map') {
     settings: { ...DEFAULT_SETTINGS },
     terrain: new Terrain(),
     roads: new RoadGraph(),
+    underground: newUnderground(),
     places: [],
     labels: [],
     buildings: [],
@@ -45,6 +47,7 @@ export function serialize(doc) {
     settings: doc.settings,
     terrain: doc.terrain.toJSON(),
     roads: doc.roads.toJSON(),
+    ...(doc.underground.edges.size ? { underground: doc.underground.toJSON() } : {}),
     places: doc.places,
     labels: doc.labels,
     buildings: doc.buildings.map((b) => ({ id: b.id, pts: b.pts.map((p) => [+p.x.toFixed(2), +p.y.toFixed(2)]), h: b.h, name: b.name || '', ...(b.shape === 'circle' ? { shape: 'circle', cx: +b.cx.toFixed(2), cy: +b.cy.toFixed(2), r: +b.r.toFixed(2) } : {}) })),
@@ -61,6 +64,7 @@ export function deserialize(j) {
   doc.settings = { ...DEFAULT_SETTINGS, ...(j.settings || {}) };
   doc.terrain = Terrain.fromJSON(j.terrain);
   doc.roads = RoadGraph.fromJSON(j.roads);
+  doc.underground = RoadGraph.fromJSON(j.underground, PIPE_TYPES);
   doc.places = Array.isArray(j.places) ? j.places.filter((p) => typeof p.x === 'number' && typeof p.y === 'number') : [];
   doc.labels = Array.isArray(j.labels) ? j.labels.filter((p) => typeof p.x === 'number' && typeof p.y === 'number') : [];
   doc.buildings = Array.isArray(j.buildings) ? j.buildings.filter((b) => Array.isArray(b.pts) && b.pts.length >= 3).map((b) => ({ id: b.id || `b${Math.random().toString(36).slice(2)}`, pts: b.pts.map(([x, y]) => ({ x, y })), h: b.h || 1, name: b.name || '', manual: true, ...(b.shape === 'circle' && Number.isFinite(b.r) ? { shape: 'circle', cx: +b.cx, cy: +b.cy, r: +b.r } : {}) })) : [];
