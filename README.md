@@ -29,7 +29,7 @@ The **Underground** switch next to 2D | 3D (it also turns on with the Undergroun
 
 ## 3D view
 
-The **2D | 3D** switch at the top right of the map shows the whole map in 3D: the terrain as a raised slab with the 2D map (painted areas, water, roads, road names and, optionally, contour lines) laid over it, buildings extruded from their levels (3.2 m per level), trees in forests and parks, sea-level water as a translucent surface, bridge decks where roads cross the sea, and place and label names floating above the ground. Drag to orbit, right-drag or Shift-drag to pan, scroll to zoom; **F** fits the map, the compass (or "North up") turns north to the top, and **Esc** goes back to 2D, centred where the 3D camera was looking.
+The **2D | 3D** switch at the top right of the map shows the whole map in 3D: the terrain as a raised slab with the 2D map (painted areas, water, tunnels and, optionally, contour lines) laid over it, roads as sharp 3D strips on the ground with their casing, junctions and roundabouts, buildings extruded from their levels (3.2 m per level), trees in forests and parks, sea-level water as a translucent surface, and bridge decks where roads cross the sea. A hospital, police station or fire station pin inside (or within 35 m of) a building claims it: the building takes the service's colours and extra height (hospitals at least 5 levels) and gets a rooftop sign — a red cross, POLICE or FIRE — with the pin standing over the roof. Street names, places and labels float above the ground as screen labels: street names follow their road, stay upright and repeat about every 260 m on long streets, and when names would overlap the less important ones hide (city and district names first, then emergency services, other places, labels and streets). Drag to orbit, right-drag or Shift-drag to pan, scroll to zoom; **F** fits the map, the compass (or "North up") turns north to the top, and **Esc** goes back to 2D, centred where the 3D camera was looking.
 
 The 3D view is for looking only: the editing tools work in 2D. Undo, redo and Map panel changes still apply while it is open, and the scene updates to match. Its own panel sets relief exaggeration, the time of day (the sun moves from east to west and respects the north bearing), shadows, trees, names, contour lines, ground detail (High uses an 8192 px ground texture where the graphics card allows it), and **Save image** downloads the current 3D view as a PNG. It uses [Three.js](https://threejs.org/) (MIT licence), kept in `vendor/three/` and loaded only the first time the 3D view opens.
 
@@ -44,9 +44,9 @@ The 3D view is for looking only: the editing tools work in 2D. Undo, redo and Ma
 ## Saving and exporting
 
 - The map autosaves to this browser (IndexedDB) after each change.
-- **Save** downloads an editable `.atlas.json` project; **Open…** loads one.
+- **Save** downloads an editable `.atlas` project (JSON inside); **Open…** loads one, and still opens older `.atlas.json` files.
 - The **Export** menu offers:
-  - **Project file (.atlas.json)** – the same as Save: the editor's own format with everything editable.
+  - **Project file (.atlas)** – the same as Save: the editor's own format with everything editable.
   - **PNG** – the whole map as an image, up to 3600 px on the long side.
   - **SVG** – vector drawing for Inkscape or Illustrator, hill shading embedded as an image.
   - **GeoJSON** – roads, buildings, painted areas (with holes), contour lines, places and labels for QGIS, Mapbox/MapLibre, Leaflet, Felt and similar. Properties carry both a `layer`/`kind` and OpenStreetMap-style tags.
@@ -69,7 +69,7 @@ The 3D view is for looking only: the editing tools work in 2D. Undo, redo and Ma
 - `src/sample.js` – the procedurally built example map.
 - `src/main.js` – the editor: view, tools, panels, export.
 - `src/underground.js` – underground pipe types, laying networks under streets, flow direction, uphill checks, manholes and hydrants.
-- `src/scene3d.js` – 3D geometry as plain arrays: terrain grid, extruded buildings, trees, bridge decks, sun position.
+- `src/scene3d.js` – 3D geometry as plain arrays: terrain grid, road strips, extruded buildings and emergency-service buildings, street-name anchors, trees, bridge decks, sun position.
 - `src/view3d.js` – the Three.js 3D view (loaded on demand).
 - `vendor/three/` – Three.js r187 (`three.module.js`, `three.core.js`, OrbitControls), mapped by the import map in `index.html`.
 

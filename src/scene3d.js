@@ -1,10 +1,10 @@
 // Geometry for the 3D view, as plain typed arrays (no Three.js here, so it runs under Node tests).
 // World coordinates are metres with y pointing south; the 3D frame is x east, y up, z south,
 // centred on `origin` so the numbers stay small. `hy(h)` maps a terrain height to 3D y.
-import { CELL, MAT } from './terrain.js?v=2.4.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.4.0';
-import { densify, hash2, strHash, polylineLength } from './geom.js?v=2.4.0';
-import { PIPE_TYPES, pipeDepth, offsetLaid } from './underground.js?v=2.4.0';
+import { CELL, MAT } from './terrain.js?v=2.5.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.5.0';
+import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon } from './geom.js?v=2.5.0';
+import { PIPE_TYPES, pipeDepth, offsetLaid } from './underground.js?v=2.5.0';
 
 /** 3D view options and their defaults (kept in preferences). */
 export const DEFAULT_3D = { relief: 1.5, hour: 15, shadows: true, trees: true, labels: true, contours: true, detail: 'normal' };
@@ -94,12 +94,19 @@ export function triangulate(pts) {
   return out;
 }
 
+/** Roof height (3D y) of a building with `levels` floors: above the average ground, and clear of its highest corner. */
+export function buildingTop(pts, T, hy, levels) {
+  let gmax = -Infinity, gsum = 0;
+  for (const p of pts) { const g = T.heightAt(p.x, p.y); if (g > gmax) gmax = g; gsum += g; }
+  return Math.max(hy(gsum / pts.length) + Math.max(1, levels || 1) * LEVEL_H, hy(gmax) + 2);
+}
+
 /**
  * Extruded buildings as one triangle list with per-vertex colours (outward-facing, flat-shaded).
  * Each building stands on the lowest ground under it and rises `h` levels above the average ground.
- * wall/roof: [r,g,b] in linear 0..1.
+ * wall/roof: [r,g,b] in linear 0..1. overrides: Map building id -> { wall, roof, levels } (service buildings).
  */
-export function buildingArrays(buildings, T, hy, origin, wall, roof) {
+export function buildingArrays(buildings, T, hy, origin, wall, roof, overrides = null) {
   const pos = [], col = [];
   const ox = origin.x, oy = origin.y;
   for (const bd of buildings) {
@@ -116,10 +123,12 @@ export function buildingArrays(buildings, T, hy, origin, wall, roof) {
     }
     if (Math.abs(A) < 1e-6) continue;
     if (A > 0) pts = pts.slice().reverse(); // clockwise in x/z so wall normals point outward
+    const ov = overrides?.get(bd.id);
     const base = Math.min(hy(gmin), hy(Math.max(gmin, T.seaLevel))) - 1.5;
-    const top = Math.max(hy(gsum / n) + Math.max(1, bd.h || 1) * LEVEL_H, hy(gmax) + 2);
-    const v = 0.9 + ((strHash(String(bd.id)) % 1000) / 1000) * 0.18;
-    const wc = [wall[0] * v, wall[1] * v, wall[2] * v], rc = [roof[0] * v, roof[1] * v, roof[2] * v];
+    const top = Math.max(hy(gsum / n) + Math.max(1, ov?.levels || bd.h || 1) * LEVEL_H, hy(gmax) + 2);
+    const v = ov ? 1 : 0.9 + ((strHash(String(bd.id)) % 1000) / 1000) * 0.18;
+    const w0 = ov?.wall || wall, r0 = ov?.roof || roof;
+    const wc = [w0[0] * v, w0[1] * v, w0[2] * v], rc = [r0[0] * v, r0[1] * v, r0[2] * v];
     const put = (x, y, z, c) => { pos.push(x - ox, y, z - oy); col.push(c[0], c[1], c[2]); };
     for (let i = 0; i < n; i++) {
       const p = pts[i], q = pts[(i + 1) % n];
@@ -273,4 +282,147 @@ export function pipeArrays(g, T, hy, origin, colorOf, sides = 8) {
     }
   }
   return { positions: new Float32Array(pos), colors: new Float32Array(col), indices: new Uint32Array(idx) };
+}
+
+// ---------------- Game-map layers: roads as geometry, street names, service buildings ----------------
+
+/** Lift of road surfaces above the ground (metres): casings below fills, wider roads above narrower ones. */
+const CASING_LIFT = 0.25, FILL_LIFT = 0.45, RANK_LIFT = 0.06;
+
+/**
+ * Roads as ribbons laid on the terrain, sharp at any zoom: a wider casing under each fill, and round discs at the
+ * nodes so junctions and ends join smoothly. Roundabouts get a ring and an island. Tunnels and water channels are
+ * left out (the ground texture shows them). colorOf(type) -> { fill: [r,g,b], casing: [r,g,b] }.
+ * Returns { casing, fill }, each { positions, colors, indices } (triangles face up).
+ */
+export function roadRibbons(g, T, hy, origin, colorOf, island = [0.8, 0.9, 0.75]) {
+  const make = () => ({ pos: [], col: [], idx: [] });
+  const cas = make(), fil = make();
+  const ox = origin.x, oy = origin.y;
+  const groundY = (x, y) => Math.max(hy(T.heightAt(x, y)), 0.2); // never below the water surface
+  const strip = (buf, pts, half, lift, c, closed = false) => {
+    if (pts.length < 2) return;
+    const base = buf.pos.length / 3, n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      const a = closed ? pts[(i - 1 + n) % n] : pts[Math.max(0, i - 1)], b = closed ? pts[(i + 1) % n] : pts[Math.min(n - 1, i + 1)];
+      let tx = b.x - a.x, ty = b.y - a.y;
+      const L = Math.hypot(tx, ty) || 1; tx /= L; ty /= L;
+      const nx = -ty * half, ny = tx * half;
+      for (const [x, y] of [[p.x + nx, p.y + ny], [p.x - nx, p.y - ny]]) { buf.pos.push(x - ox, groundY(x, y) + lift, y - oy); buf.col.push(c[0], c[1], c[2]); }
+    }
+    const segs = closed ? n : n - 1;
+    for (let i = 0; i < segs; i++) {
+      const l0 = base + 2 * i, r0 = l0 + 1, l1 = base + 2 * ((i + 1) % n), r1 = l1 + 1;
+      buf.idx.push(l0, l1, r0, r0, l1, r1);
+    }
+  };
+  const disc = (buf, cx, cy, r, lift, c) => {
+    const base = buf.pos.length / 3, k = Math.max(10, Math.min(28, Math.round(r * 2)));
+    buf.pos.push(cx - ox, groundY(cx, cy) + lift, cy - oy); buf.col.push(c[0], c[1], c[2]);
+    for (let i = 0; i < k; i++) {
+      const a = (i / k) * Math.PI * 2, x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+      buf.pos.push(x - ox, groundY(x, y) + lift, y - oy); buf.col.push(c[0], c[1], c[2]);
+    }
+    for (let i = 0; i < k; i++) buf.idx.push(base, base + 1 + ((i + 1) % k), base + 1 + i);
+  };
+  const keep = (e) => !e.tunnel && !ROAD_TYPES[e.type]?.water;
+  const nodeWidth = new Map(); // node -> { w, rank, type } of the widest road meeting there
+  for (const e of g.edges.values()) {
+    if (!keep(e)) continue;
+    const w = g.width(e), rank = ROAD_TYPES[e.type]?.rank ?? 1, c = colorOf(e.type);
+    const pts = densify(roadGeometry(g, e), 4);
+    const rail = e.type === 'rail';
+    strip(cas, pts, w / 2 + (rail ? 0 : 0.8), CASING_LIFT, rail ? c.fill : c.casing);
+    strip(fil, pts, rail ? w * 0.18 : w / 2, FILL_LIFT + rank * RANK_LIFT, rail ? c.casing : c.fill);
+    if (rail) continue;
+    for (const nid of [e.a, e.b]) { const cur = nodeWidth.get(nid); if (!cur || rank > cur.rank || (rank === cur.rank && w > cur.w)) nodeWidth.set(nid, { w, rank, type: e.type }); }
+  }
+  for (const [nid, { w, rank, type }] of nodeWidth) {
+    const n = g.nodes.get(nid), c = colorOf(type);
+    if (n.ra) continue;
+    disc(cas, n.x, n.y, w / 2 + 0.8, CASING_LIFT, c.casing);
+    disc(fil, n.x, n.y, w / 2, FILL_LIFT + rank * RANK_LIFT, c.fill);
+  }
+  for (const ra of g.roundabouts()) {
+    const { node: n, r, width, type } = ra, c = colorOf(type), rank = ROAD_TYPES[type]?.rank ?? 1;
+    const k = Math.max(24, Math.round(r * 2)), ring = [];
+    for (let i = 0; i < k; i++) { const a = (i / k) * Math.PI * 2; ring.push({ x: n.x + Math.cos(a) * r, y: n.y + Math.sin(a) * r }); }
+    strip(cas, ring, width / 2 + 0.8, CASING_LIFT, c.casing, true);
+    strip(fil, ring, width / 2, FILL_LIFT + (rank + 1) * RANK_LIFT, c.fill, true);
+    if (r - width / 2 > 1) disc(fil, n.x, n.y, r - width / 2, FILL_LIFT + (rank + 2) * RANK_LIFT, island);
+  }
+  const out = (b) => ({ positions: new Float32Array(b.pos), colors: new Float32Array(b.col), indices: new Uint32Array(b.idx) });
+  return { casing: out(cas), fill: out(fil) };
+}
+
+/**
+ * Where to put street names: along every named road (water channels included), about every `spacing` metres,
+ * never two labels of the same name closer than 0.6 × spacing. Returns [{ name, x, y, tx, ty, water, rank }].
+ */
+export function streetLabelAnchors(g, spacing = 260) {
+  const byName = new Map();
+  for (const e of g.edges.values()) {
+    if (!e.name || e.tunnel) continue;
+    if (!byName.has(e.name)) byName.set(e.name, []);
+    const pts = roadGeometry(g, e);
+    byName.get(e.name).push({ e, pts, L: polylineLength(pts) });
+  }
+  const out = [];
+  for (const [name, items] of byName) {
+    const placed = [];
+    items.sort((a, b) => b.L - a.L);
+    for (const { e, pts, L } of items) {
+      if (L < 30) continue;
+      const n = Math.max(1, Math.round(L / spacing));
+      for (let k = 0; k < n; k++) {
+        const p = pointAlong(pts, (L * (k + 0.5)) / n);
+        if (placed.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < spacing * 0.6)) continue;
+        placed.push(p);
+        out.push({ name, x: p.x, y: p.y, tx: p.tx, ty: p.ty, water: !!ROAD_TYPES[e.type]?.water, rank: ROAD_TYPES[e.type]?.rank ?? 1 });
+      }
+    }
+  }
+  return out;
+}
+
+/** Emergency services that get a distinct building in 3D: colours, minimum height and the rooftop sign. */
+export const SERVICE_BUILDINGS = {
+  hospital: { wall: '#f3ecec', roof: '#f7f7f5', sign: 'cross', color: '#d64545', levels: 5 },
+  police:   { wall: '#e1e7f3', roof: '#3f5fa8', sign: 'POLICE', color: '#3f5fa8', levels: 3 },
+  fire:     { wall: '#f3e0da', roof: '#c8412b', sign: 'FIRE', color: '#c8412b', levels: 3 },
+};
+
+/**
+ * The building each hospital, police station and fire station place belongs to: the one containing the pin,
+ * else the nearest within `reach` metres (by its centre). Returns [{ place, building, kind }], one per building.
+ */
+export function matchServiceBuildings(places, buildings, reach = 35) {
+  const out = [], used = new Set();
+  for (const pl of places) {
+    if (!SERVICE_BUILDINGS[pl.category]) continue;
+    let best = null, bd = Infinity;
+    for (const b of buildings) {
+      if (used.has(b.id) || !b.pts || b.pts.length < 3) continue;
+      if (pointInPolygon(pl.x, pl.y, b.pts)) { best = b; bd = 0; break; }
+      let cx = 0, cy = 0; for (const q of b.pts) { cx += q.x; cy += q.y; } cx /= b.pts.length; cy /= b.pts.length;
+      const d = Math.hypot(cx - pl.x, cy - pl.y);
+      if (d < bd && d <= reach) { bd = d; best = b; }
+    }
+    if (best) { used.add(best.id); out.push({ place: pl, building: best, kind: pl.category }); }
+  }
+  return out;
+}
+
+/** Centre, size and angle of a footprint for a rooftop sign: along its longest edge, 60 % of its narrower side. */
+export function roofSignFrame(pts) {
+  let cx = 0, cy = 0; for (const q of pts) { cx += q.x; cy += q.y; } cx /= pts.length; cy /= pts.length;
+  let best = 0, ang = 0;
+  for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length], L = Math.hypot(q.x - p.x, q.y - p.y); if (L > best) { best = L; ang = Math.atan2(q.y - p.y, q.x - p.x); } }
+  // extent across the longest edge's direction
+  const ux = Math.cos(ang), uy = Math.sin(ang);
+  let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+  for (const q of pts) { const a = (q.x - cx) * ux + (q.y - cy) * uy, b = -(q.x - cx) * uy + (q.y - cy) * ux; minA = Math.min(minA, a); maxA = Math.max(maxA, a); minB = Math.min(minB, b); maxB = Math.max(maxB, b); }
+  const size = Math.max(5, Math.min(24, Math.min(maxA - minA, maxB - minB) * 0.6));
+  return { x: cx, y: cy, size, angle: ang };
 }

@@ -1,17 +1,17 @@
 // Atlas Studio editor: view, tools, panels, history, autosave, export.
-import { newDoc, serialize, deserialize, History } from './state.js?v=2.4.0';
-import { MAT } from './terrain.js?v=2.4.0';
-import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.4.0';
-import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.4.0';
-import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.4.0';
-import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.4.0';
-import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.4.0';
-import { makeExample } from './sample.js?v=2.4.0';
-import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.4.0';
-import { APP_VERSION } from './version.js?v=2.4.0';
-import { DEFAULT_3D } from './scene3d.js?v=2.4.0';
-import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, reverseEdge } from './underground.js?v=2.4.0';
-import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength } from './geom.js?v=2.4.0';
+import { newDoc, serialize, deserialize, History } from './state.js?v=2.5.0';
+import { MAT } from './terrain.js?v=2.5.0';
+import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.5.0';
+import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.5.0';
+import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.5.0';
+import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.5.0';
+import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.5.0';
+import { makeExample } from './sample.js?v=2.5.0';
+import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.5.0';
+import { APP_VERSION } from './version.js?v=2.5.0';
+import { DEFAULT_3D } from './scene3d.js?v=2.5.0';
+import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, reverseEdge } from './underground.js?v=2.5.0';
+import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength } from './geom.js?v=2.5.0';
 
 const $ = (id) => document.getElementById(id);
 
@@ -180,7 +180,7 @@ class App {
     $('btnNew').onclick = () => { if (confirm('Start a new empty map? The current map stays saved in this browser until you change it.')) { this.loadDoc(newDoc()); this.view.cx = 0; this.view.cy = 0; this.view.scale = 1; } };
     $('btnExample').onclick = () => { if (confirm('Replace the current map with the example?')) this.loadDoc(makeExample()); };
     $('btnOpen').onclick = async () => {
-      const file = await pickFile('.json,application/json');
+      const file = await pickFile('.atlas,.json,application/json'); // .atlas, plus older .atlas.json projects
       if (!file) return;
       try { this.loadDoc(deserialize(JSON.parse(await file.text()))); this.toast(`Opened ${file.name}`); }
       catch (e) { this.toast(`Could not open: ${e.message}`); }
@@ -1484,7 +1484,7 @@ class App {
       if (!this.view3d) {
         this._3dLoading = true;
         this.status('Loading 3D view…');
-        try { const { View3D } = await import('./view3d.js?v=2.4.0'); this.view3d = new View3D($('canvasWrap')); }
+        try { const { View3D } = await import('./view3d.js?v=2.5.0'); this.view3d = new View3D($('canvasWrap')); }
         catch (e) { console.error(e); this.toast('The 3D view is not available in this browser: ' + (e.message || e)); return; }
         finally { this._3dLoading = false; }
       }
@@ -1551,7 +1551,8 @@ class App {
   saveFile() {
     this.doc.view = { cx: this.view.cx, cy: this.view.cy, scale: this.view.scale, rot: this.view.rot || 0 };
     const json = JSON.stringify(serialize(this.doc));
-    download(`${slug(this.doc.name)}.atlas.json`, new Blob([json], { type: 'application/json' }));
+    // .atlas holds JSON; a generic type keeps browsers from tacking .json onto the name
+    download(`${slug(this.doc.name)}.atlas`, new Blob([json], { type: 'application/octet-stream' }));
     this.toast('Project downloaded');
   }
   exportBounds() {

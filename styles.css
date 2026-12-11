@@ -96,7 +96,8 @@ h3.sec:first-child { margin-top: 0; }
 .p3d { display: flex; flex-direction: column; align-items: center; }
 .p3d i { width: 20px; height: 20px; border-radius: 50%; border: 2px solid #fff; display: flex; align-items: center; justify-content: center; font-style: normal; font-size: 10px; color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
 .p3d span { margin-top: 2px; font-size: 12px; font-weight: 600; }
-.p3d span, .t3d { text-shadow: 0 0 2px var(--halo), 0 0 2px var(--halo), 0 0 3px var(--halo), 0 0 4px var(--halo); }
+.s3d { font-size: 12px; font-weight: 600; letter-spacing: .2px; }
+.p3d span, .t3d, .s3d { text-shadow: 0 0 2px var(--halo), 0 0 2px var(--halo), 0 0 3px var(--halo), 0 0 4px var(--halo); }
 .compass3d { position: absolute; right: 18px; top: 56px; width: 44px; height: 44px; padding: 0; border: 0; background: transparent; cursor: pointer; z-index: 2; }
 .compass3d svg { width: 44px; height: 44px; transition: none; }
 .compass3d circle { fill: rgba(255,255,255,.9); stroke: #8a8578; stroke-width: 1; }

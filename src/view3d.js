@@ -1,12 +1,15 @@
-// 3D view (Three.js): the 2D map is draped over the heightfield as a texture, buildings are extruded,
-// forests and parks get trees, sea-level water is a translucent slab, and places and labels float above.
+// 3D view (Three.js): terrain, water and parks are draped over the heightfield as a texture; roads are laid on it
+// as geometry so they stay sharp; buildings are extruded (hospitals, police and fire stations stand out); forests and
+// parks get trees; sea-level water is a translucent slab; street names, places and labels float above as screen
+// labels that hide rather than overlap.
 // Loaded on demand the first time the 3D view opens. View only: editing stays in 2D.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.4.0';
-import { CanvasPainter, renderTerrain, renderRoads, renderRoadLabels, FONT } from './render.js?v=2.4.0';
-import { terrainGrid, skirtArrays, buildingArrays, treePoints, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y } from './scene3d.js?v=2.4.0';
-import { pipeColor } from './underground.js?v=2.4.0';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.5.0';
+import { CanvasPainter, renderTerrain, renderRoads, FONT } from './render.js?v=2.5.0';
+import { terrainGrid, skirtArrays, buildingArrays, treePoints, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y, roadRibbons, streetLabelAnchors, SERVICE_BUILDINGS, matchServiceBuildings, roofSignFrame, buildingTop } from './scene3d.js?v=2.5.0';
+import { RoadGraph } from './roads.js?v=2.5.0';
+import { pipeColor } from './underground.js?v=2.5.0';
 
 // Scene colours per map style (walls/roofs are lighter than the flat 2D footprints so they read in light and shade).
 const LOOK = {
@@ -152,9 +155,38 @@ export class View3D {
       this.content.add(water); this.fade.push([water, 0.25]);
     }
 
+    // Roads as geometry (sharp at any zoom)
+    if (doc.roads.edges.size) {
+      const colorOf = (t) => { const rs = S.roads[t] || S.roads.street; return { fill: rgb(rs.fill), casing: rgb(rs.casing) }; };
+      const rib = roadRibbons(doc.roads, T, hy, origin, colorOf, rgb(S.roundaboutIsland || S.park));
+      for (const part of [rib.casing, rib.fill]) {
+        if (!part.indices.length) continue;
+        const rg = new THREE.BufferGeometry();
+        rg.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));
+        rg.setAttribute('color', new THREE.BufferAttribute(part.colors, 3));
+        rg.setIndex(new THREE.BufferAttribute(part.indices, 1));
+        rg.computeVertexNormals();
+        const mesh = new THREE.Mesh(rg, new THREE.MeshLambertMaterial({ vertexColors: true }));
+        mesh.receiveShadow = true;
+        this.content.add(mesh); this.fade.push([mesh, 0.3]);
+      }
+    }
+
+    // Hospitals, police and fire stations: their own colours, extra height and a rooftop sign
+    const services = matchServiceBuildings(doc.places, buildings);
+    const overrides = new Map();
+    this.serviceTops = new Map();
+    for (const { place, building, kind } of services) {
+      const sv = SERVICE_BUILDINGS[kind], levels = Math.max(building.h || 1, sv.levels);
+      overrides.set(building.id, { wall: rgb(sv.wall), roof: rgb(sv.roof), levels });
+      const top = buildingTop(building.pts, T, hy, levels), frame = roofSignFrame(building.pts);
+      this.serviceTops.set(place.id, { top, x: frame.x, y: frame.y });
+      this.addRoofSign(kind, frame, top);
+    }
+
     // Buildings
     if (buildings.length) {
-      const { positions, colors } = buildingArrays(buildings, T, hy, origin, rgb(L.wall), rgb(L.roof));
+      const { positions, colors } = buildingArrays(buildings, T, hy, origin, rgb(L.wall), rgb(L.roof), overrides);
       const bg = new THREE.BufferGeometry();
       bg.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       bg.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -225,8 +257,10 @@ export class View3D {
     // Real lighting shades the relief, so the baked hillshade is left out.
     const d = { ...doc, settings: { ...doc.settings, showHillshade: false, showContours: !!(o.contours && doc.settings.showContours), contourLabels: false } };
     renderTerrain(painter, d, b, scale, { canvasFactory: (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }, maxSamples: Math.min(2000, Math.max(tw, th) / 2) });
-    renderRoads(painter, d, scale, null);
-    if (o.labels) renderRoadLabels(painter, d, scale, null);
+    // Roads are geometry now; only tunnels stay painted on the ground, faded as in 2D
+    const tunnels = new RoadGraph();
+    for (const e of doc.roads.edges.values()) if (e.tunnel) { for (const id of [e.a, e.b]) { const n = doc.roads.nodes.get(id); tunnels.nodes.set(id, { id, x: n.x, y: n.y }); } tunnels.edges.set(e.id, e); }
+    if (tunnels.edges.size) renderRoads(painter, { ...d, roads: tunnels }, scale, null);
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
@@ -258,16 +292,56 @@ export class View3D {
     for (const mesh of [meshF, meshP, meshT]) { this.treeMeshes.push(mesh); mesh.castShadow = true; mesh.receiveShadow = true; mesh.instanceMatrix.needsUpdate = true; mesh.computeBoundingSphere(); this.content.add(mesh); }
   }
 
+  /** A flat sign on a service building's roof: a red cross for hospitals, POLICE or FIRE on a white plate. */
+  addRoofSign(kind, f, top) {
+    const sv = SERVICE_BUILDINGS[kind], cross = sv.sign === 'cross';
+    const cv = document.createElement('canvas'); cv.width = cross ? 256 : 512; cv.height = 256;
+    const c = cv.getContext('2d');
+    const round = (x, y, w, h, r) => { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); };
+    if (cross) {
+      round(8, 8, 240, 240, 40); c.fillStyle = sv.color; c.fill();
+      c.fillStyle = '#ffffff'; c.fillRect(100, 40, 56, 176); c.fillRect(40, 100, 176, 56);
+    } else {
+      round(8, 8, 496, 240, 40); c.fillStyle = '#ffffff'; c.fill();
+      c.lineWidth = 14; c.strokeStyle = sv.color; c.stroke();
+      c.fillStyle = sv.color; c.font = `800 ${sv.sign.length > 4 ? 120 : 150}px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(sv.sign, 256, 136);
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    const w = cross ? f.size : f.size * 1.6, h = cross ? f.size : f.size * 0.8;
+    const geo = new THREE.PlaneGeometry(w, h);
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: tex, transparent: true }));
+    mesh.position.set(f.x - this.origin.x, top + 0.3, f.y - this.origin.y);
+    mesh.rotation.y = -f.angle;
+    mesh.receiveShadow = true;
+    this.content.add(mesh); this.fade.push([mesh, 0.15]);
+  }
+
   addMarks(doc, hy, S) {
     const T = doc.terrain, ox = this.origin.x, oy = this.origin.y;
     const groundY = (x, y) => Math.max(hy(T.heightAt(x, y)), 0);
+    for (const a of streetLabelAnchors(doc.roads)) {
+      const el = document.createElement('div');
+      el.className = 's3d';
+      el.textContent = a.name;
+      const color = a.water ? S.labelColors.water : S.roadLabel, halo = a.water ? S.labelColors.halo : S.roadLabelHalo;
+      el.style.color = color; el.style.setProperty('--halo', halo);
+      if (a.water) el.style.fontStyle = 'italic';
+      this.overlay.appendChild(el);
+      const y = groundY(a.x, a.y) + 1;
+      this.marks.push({ el, kind: 'street', prio: 1 + a.rank * 0.1, pos: new THREE.Vector3(a.x - ox, y, a.y - oy), dir: new THREE.Vector3(a.tx, 0, a.ty), text: a.name, size: 12, weight: 600, italic: a.water, color, halo });
+    }
     for (const pl of doc.places) {
       const cat = PLACE_CATEGORIES[pl.category] || PLACE_CATEGORIES.landmark;
       const el = document.createElement('div');
       el.className = 'p3d';
       el.innerHTML = `<i style="background:${cat.color}">${cat.glyph}</i>${pl.name ? `<span style="color:${S.place.text};--halo:${S.place.halo}">${esc(pl.name)}</span>` : ''}`;
       this.overlay.appendChild(el);
-      this.marks.push({ el, kind: 'place', pos: new THREE.Vector3(pl.x - ox, groundY(pl.x, pl.y) + 4, pl.y - oy), text: pl.name, glyph: cat.glyph, color: cat.color, S });
+      const roof = this.serviceTops?.get(pl.id); // service pins stand over the middle of their building's roof
+      const pos = roof ? new THREE.Vector3(roof.x - ox, roof.top + 10, roof.y - oy) : new THREE.Vector3(pl.x - ox, groundY(pl.x, pl.y) + 4, pl.y - oy);
+      this.marks.push({ el, kind: 'place', prio: SERVICE_BUILDINGS[pl.category] ? 4 : 2, pos, text: pl.name, glyph: cat.glyph, color: cat.color, S });
     }
     for (const lb of doc.labels) {
       const k = LABEL_KINDS[lb.kind] || LABEL_KINDS.district;
@@ -279,27 +353,56 @@ export class View3D {
       Object.assign(el.style, { fontSize: `${lb.size || k.size}px`, fontWeight: k.weight, fontStyle: k.italic ? 'italic' : 'normal', letterSpacing: `${k.spacing || 0}px`, color });
       el.style.setProperty('--halo', S.labelColors.halo);
       this.overlay.appendChild(el);
-      this.marks.push({ el, kind: 'label', pos: new THREE.Vector3(lb.x - ox, groundY(lb.x, lb.y) + 25, lb.y - oy), text, size: lb.size || k.size, weight: k.weight, italic: k.italic, color, halo: S.labelColors.halo });
+      this.marks.push({ el, kind: 'label', prio: lb.kind === 'city' ? 6 : lb.kind === 'district' ? 5 : 3, pos: new THREE.Vector3(lb.x - ox, groundY(lb.x, lb.y) + 25, lb.y - oy), text, size: lb.size || k.size, weight: k.weight, italic: k.italic, color, halo: S.labelColors.halo });
     }
   }
 
+  /**
+   * Place the screen labels: project them, turn street names along their road (kept upright), fade places and
+   * streets with distance, then show them by priority (city and district names, service places, other places,
+   * labels, streets), hiding any that would overlap one already shown.
+   */
   updateOverlay() {
     if (!this.marks.length) return;
     const w = this.renderer.domElement.clientWidth, h = this.renderer.domElement.clientHeight;
-    const v = new THREE.Vector3(), cam = this.camera.position;
-    const far = Math.max(1500, this.D * 0.9);
+    const v = new THREE.Vector3(), v2 = new THREE.Vector3(), cam = this.camera.position;
+    const far = Math.max(1500, this.D * 0.9), streetFar = 1500;
+    const cands = [];
     for (const m of this.marks) {
+      m.visible = false;
       v.copy(m.pos).project(this.camera);
       const dist = cam.distanceTo(m.pos);
-      const fade = m.kind === 'place' ? Math.min(1, Math.max(0, (far - dist) / (far * 0.3))) : 1;
-      const show = v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1 && fade > 0;
-      m.visible = show;
-      if (!show) { if (m.el.style.display !== 'none') m.el.style.display = 'none'; continue; }
-      m.sx = ((v.x + 1) / 2) * w; m.sy = ((1 - v.y) / 2) * h; m.alpha = fade;
+      const fade = m.kind === 'place' ? Math.min(1, Math.max(0, (far - dist) / (far * 0.3))) : m.kind === 'street' ? Math.min(1, Math.max(0, (streetFar - dist) / (streetFar * 0.25))) : 1;
+      if (!(v.z < 1 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1 && fade > 0)) continue;
+      m.sx = ((v.x + 1) / 2) * w; m.sy = ((1 - v.y) / 2) * h; m.alpha = fade; m.depth = v.z;
+      m.angle = 0;
+      if (m.kind === 'street') {
+        v2.copy(m.pos).addScaledVector(m.dir, 10).project(this.camera);
+        let a = Math.atan2(((1 - v2.y) / 2) * h - m.sy, ((v2.x + 1) / 2) * w - m.sx);
+        if (a > Math.PI / 2) a -= Math.PI; if (a < -Math.PI / 2) a += Math.PI;
+        m.angle = a;
+      }
+      cands.push(m);
+    }
+    cands.sort((a, b) => b.prio - a.prio || a.depth - b.depth);
+    const taken = [];
+    for (const m of cands) {
+      if (m.w === undefined) { m.el.style.display = ''; m.w = m.el.offsetWidth; m.h = m.el.offsetHeight; }
+      const c = Math.abs(Math.cos(m.angle)), sn = Math.abs(Math.sin(m.angle));
+      const bw = m.w * c + m.h * sn, bh = m.w * sn + m.h * c, pad = 3;
+      const top = m.kind === 'place' ? m.sy - 10 : m.sy - bh / 2;
+      const r = { x0: m.sx - bw / 2 - pad, y0: top - pad, x1: m.sx + bw / 2 + pad, y1: top + bh + pad };
+      if (taken.some((q) => r.x0 < q.x1 && r.x1 > q.x0 && r.y0 < q.y1 && r.y1 > q.y0)) continue;
+      taken.push(r);
+      m.visible = true;
+    }
+    for (const m of this.marks) {
+      if (!m.visible) { if (m.el.style.display !== 'none') m.el.style.display = 'none'; continue; }
       m.el.style.display = '';
-      m.el.style.opacity = fade.toFixed(2);
-      m.el.style.transform = `translate(${m.sx.toFixed(1)}px, ${m.sy.toFixed(1)}px) ${m.kind === 'place' ? 'translate(-50%, -10px)' : 'translate(-50%, -50%)'}`;
-      m.el.style.zIndex = String(Math.round((1 - v.z) * 1e6));
+      m.el.style.opacity = m.alpha.toFixed(2);
+      const anchor = m.kind === 'place' ? 'translate(-50%, -10px)' : 'translate(-50%, -50%)';
+      m.el.style.transform = `translate(${m.sx.toFixed(1)}px, ${m.sy.toFixed(1)}px) ${anchor}${m.angle ? ` rotate(${((m.angle * 180) / Math.PI).toFixed(1)}deg)` : ''}`;
+      m.el.style.zIndex = String(Math.round(m.prio * 1e6 + (1 - m.depth) * 1e5));
     }
   }
 
@@ -404,7 +507,7 @@ export class View3D {
     const k = src.width / Math.max(1, src.clientWidth);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
     // far marks first, so nearer ones are drawn on top
-    for (const m of this.marks.filter((x) => x.visible).sort((a, b) => a.el.style.zIndex - b.el.style.zIndex)) {
+    for (const m of this.marks.filter((x) => x.visible).sort((a, b) => a.el.style.zIndex - b.el.style.zIndex)) { // lowest priority first
       ctx.globalAlpha = m.alpha ?? 1;
       const x = m.sx * k, y = m.sy * k;
       if (m.kind === 'place') {
@@ -413,9 +516,11 @@ export class View3D {
         ctx.font = `700 ${11 * k}px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(m.glyph, x, y);
         if (m.text) { ctx.font = `600 ${12 * k}px ${FONT}`; ctx.strokeStyle = m.S.place.halo; ctx.lineWidth = 3 * k; ctx.strokeText(m.text, x, y + 20 * k); ctx.fillStyle = m.S.place.text; ctx.fillText(m.text, x, y + 20 * k); }
       } else {
+        ctx.save(); ctx.translate(x, y); if (m.angle) ctx.rotate(m.angle);
         ctx.font = `${m.italic ? 'italic ' : ''}${m.weight} ${m.size * k}px ${FONT}`;
-        ctx.strokeStyle = m.halo; ctx.lineWidth = Math.max(3, m.size * 0.25) * k; ctx.strokeText(m.text, x, y);
-        ctx.fillStyle = m.color; ctx.fillText(m.text, x, y);
+        ctx.strokeStyle = m.halo; ctx.lineWidth = Math.max(3, m.size * 0.25) * k; ctx.strokeText(m.text, 0, 0);
+        ctx.fillStyle = m.color; ctx.fillText(m.text, 0, 0);
+        ctx.restore();
       }
     }
     ctx.globalAlpha = 1;
