@@ -1,11 +1,12 @@
 // Scene renderer with Canvas and SVG painters. All geometry passed to painters is in world meters.
-import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.7.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.7.0';
+import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.8.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.8.0';
 export { roadGeometry };
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.7.0';
-import { chaikin, polylineLength, pointAlong, hash2 } from './geom.js?v=2.7.0';
-import { PIPE_TYPES, pipeColor, uphillPipes, flowSinks, nearWater, offsetLaid } from './underground.js?v=2.7.0';
-import { RESERVOIR_TYPES, reservoirShape, reservoirRings, reservoirColor, reservoirCapacity, formatVolume, labelPoint, isWell, wellInfo } from './reservoirs.js?v=2.7.0';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.8.0';
+import { chaikin, polylineLength, pointAlong, closestOnPolyline, hash2 } from './geom.js?v=2.8.0';
+import { PIPE_TYPES, pipeColor, pipeDepth, tunnelColor, pipeLine, uphillPipes, flowSinks, nearWater, offsetLaid } from './underground.js?v=2.8.0';
+import { RESERVOIR_TYPES, reservoirShape, reservoirRings, reservoirColor, reservoirCapacity, reservoirAmount, reservoirLabel, labelPoint, isWell, wellInfo } from './reservoirs.js?v=2.8.0';
+import { mineReport, slopeOf } from './mines.js?v=2.8.0';
 
 export const FONT = "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif";
 
@@ -504,7 +505,7 @@ export function renderCompass(painter, cx, cy, rPx, scale, bearingDeg, S) {
 }
 
 // ---------------- Underground ----------------
-const PIPE_ORDER = ['culvert', 'aqueduct', 'storm', 'sewer', 'water']; // widest first, so every network stays visible
+const PIPE_ORDER = ['mine', 'culvert', 'aqueduct', 'storm', 'sewer', 'water']; // widest first, so every network stays visible
 const UPHILL_COLOR = '#d9462f';
 
 /** Pale veil over the surface so the underground networks stand out. */
@@ -513,16 +514,30 @@ export function renderUndergroundVeil(painter, doc, bounds) {
   painter.fillPolys([[{ x: bounds.minX, y: bounds.minY }, { x: bounds.maxX, y: bounds.minY }, { x: bounds.maxX, y: bounds.maxY }, { x: bounds.minX, y: bounds.maxY }]], S.land, { rule: 'nonzero', alpha: 0.62 });
 }
 
+/** Write the depth at every point of a sloped line above it, where there is room. */
+function labelDepths(painter, g, e, pts, scale, color, halo) {
+  const L = polylineLength(pts), corners = g.edgePoints(e), last = corners.length - 1, inset = Math.min(L * 0.2, 26 / scale), put = [];
+  if (L * scale < 60) return;
+  for (const i of [0, last, ...Array.from({ length: last - 1 }, (_, k) => k + 1)]) {
+    const at = closestOnPolyline(corners[i].x, corners[i].y, pts), s = polylineLength([...pts.slice(0, at.seg + 1), at]);
+    const p = pointAlong(pts, Math.max(inset, Math.min(L - inset, s))), side = p.tx >= 0 ? -12 : 12, q = { x: p.x - p.ty * side / scale, y: p.y + p.tx * side / scale };
+    if (put.some((o) => Math.hypot(o.x - q.x, o.y - q.y) * scale < 42)) continue;
+    put.push(q);
+    painter.text(depthText(e.slope[i]), q.x, q.y, { size: 11, color, halo, weight: 700 });
+  }
+}
+export const depthText = (d) => (d ? `−${+d.toFixed(d >= 50 ? 0 : 1)} m` : 'surface');
+
 /** Drawn geometry of a pipe: its smoothed line, with networks laid under the same street 5 px apart. */
 export function pipeDrawGeometry(g, e, scale) { return offsetLaid(e, roadGeometry(g, e), 5 / scale); }
 
-/** Reservoir outlines: tanks filled and solid-edged, aquifers pale with a dashed edge (largest first). */
+/** Reservoir outlines: tanks filled and solid-edged, aquifers and ore pale with a dashed edge (largest first). */
 function renderReservoirs(painter, doc, style, halo, inView, only) {
   const list = (doc.reservoirs || []).filter((r) => !only || only.has(r.type)).map((r) => ({ r, shape: reservoirShape(r) })).filter((q) => inView(q.shape));
   const natural = (q) => (RESERVOIR_TYPES[q.r.type].natural ? 0 : 1);
   list.sort((a, b) => natural(a) - natural(b) || reservoirCapacity(b.r) - reservoirCapacity(a.r));
   for (const q of list) {
-    const color = reservoirColor(q.r.type, style), soft = !natural(q);
+    const color = reservoirColor(q.r, style), soft = !natural(q);
     painter.fillPolys(reservoirRings(q.r), color, { alpha: soft ? 0.16 : 0.34 });
     if (!soft) painter.strokePolys([q.shape], { color: halo, width: 0, px: 4.5, closed: true, alpha: 0.9 });
     painter.strokePolys(reservoirRings(q.r), { color, width: 0, px: soft ? 1.6 : 2.2, closed: true, dash: soft ? [5, 3] : null, cap: 'butt' });
@@ -533,22 +548,24 @@ function renderReservoirs(painter, doc, style, halo, inView, only) {
 function renderReservoirLabels(painter, list, scale, style, halo) {
   for (const { r, shape } of list) {
     const w = (Math.max(...shape.map((p) => p.x)) - Math.min(...shape.map((p) => p.x))) * scale;
-    const title = r.name || RESERVOIR_TYPES[r.type].label;
+    const title = r.name || reservoirLabel(r);
     if (w < title.length * 6.5) continue;
-    const p = labelPoint(shape, r.holes), color = reservoirColor(r.type, style);
+    const p = labelPoint(shape, r.holes), color = reservoirColor(r, style);
     painter.text(title, p.x, p.y - 7 / scale, { size: 12, color, halo, weight: 700, italic: !!RESERVOIR_TYPES[r.type].natural });
-    painter.text(formatVolume(reservoirCapacity(r)), p.x, p.y + 8 / scale, { size: 10.5, color, halo, weight: 500 });
+    painter.text(reservoirAmount(r), p.x, p.y + 8 / scale, { size: 10.5, color, halo, weight: 500 });
   }
 }
 
 /**
- * Pipes with flow arrows, uphill stretches (need pumping) in dashed red, manholes, hydrants and outfalls.
+ * Pipes with flow arrows, uphill stretches (need pumping) in dashed red, manholes, hydrants and outfalls; mine tunnels
+ * with their depth, dashed red where they run below the water table.
  * opts.only: a set of pipe types to draw (all when absent).
  */
 export function renderUnderground(painter, doc, scale, bounds, opts = {}) {
   const g = doc.underground;
   const wells = doc.places.filter((p) => isWell(p) && (!opts.only || opts.only.has('water')));
-  if (!g || (!g.edges.size && !doc.reservoirs?.length && !wells.length)) return;
+  const mines = !opts.only || opts.only.has('mine') ? mineReport(doc) : { levels: [], slopes: [], shafts: new Map() };
+  if (!g || (!g.edges.size && !doc.reservoirs?.length && !wells.length && !mines.shafts.size)) return;
   const style = doc.settings.style, halo = style === 'night' ? '#0d1016' : '#ffffff';
   const inView = (pts) => !bounds || pts.some((p) => p.x >= bounds.minX - 50 && p.x <= bounds.maxX + 50 && p.y >= bounds.minY - 50 && p.y <= bounds.maxY + 50);
   const tanks = renderReservoirs(painter, doc, style, halo, inView, opts.only);
@@ -567,15 +584,23 @@ export function renderUnderground(painter, doc, scale, bounds, opts = {}) {
     const t = PIPE_TYPES[type], color = pipeColor(type, style);
     for (const { e, pts } of groups.get(type)) {
       const w = g.width(e);
-      painter.strokePolys([pts], { color, width: w, minPx: t.px, dash: type === 'aqueduct' ? [2.5, 1] : null, cap: type === 'aqueduct' ? 'butt' : 'round' });
+      const sl = type === 'mine' && e.slope && slopeOf(mines, e.id);
+      if (sl) { // in short pieces, darker as it goes down
+        const n = Math.max(2, Math.ceil(14 / (5 * scale)));
+        for (let i = 0; i + 1 < sl.pts.length; i += n) { const part = sl.pts.slice(i, i + n + 1); painter.strokePolys([part], { color: tunnelColor(part[part.length >> 1].depth, style), width: w, minPx: t.px, cap: 'round' }); }
+      } else painter.strokePolys([pts], { color: type === 'mine' ? tunnelColor(pipeDepth(e), style) : color, width: w, minPx: t.px, dash: type === 'aqueduct' ? [2.5, 1] : null, cap: type === 'aqueduct' ? 'butt' : 'round' });
+      if (type === 'mine') painter.strokePolys([pts], { color: halo, width: 0, px: 1.3, dash: [3, 3], cap: 'butt', alpha: 0.85 });
       if (type === 'culvert' && w * scale > 4) painter.strokePolys([pts], { color: halo, width: w * 0.35, minPx: 1, alpha: 0.7 });
     }
   }
   // Stretches running uphill against the flow
   const uphill = uphillPipes(g, doc.terrain);
   const up = [];
-  for (const list of groups.values()) for (const { e, pts } of list) if (uphill.has(e.id)) up.push(pts);
+  for (const list of groups.values()) for (const { e, pts } of list) if (e.slope && e.type !== 'mine') up.push(...pipeLine(g, doc.terrain, e).bad); else if (uphill.has(e.id)) up.push(pts);
   if (up.length) painter.strokePolys(up, { color: UPHILL_COLOR, width: 0, px: 2, dash: [2.5, 2], cap: 'butt' });
+  // Mine tunnels below the water table
+  const wet = [...mines.levels, ...mines.slopes].flatMap((lv) => lv.wet);
+  if (wet.length) { painter.strokePolys(wet, { color: halo, width: 4, minPx: 5, cap: 'butt' }); painter.strokePolys(wet, { color: UPHILL_COLOR, width: 4, minPx: 5, dash: [1.6, 0.8], cap: 'butt' }); }
   // Flow arrows on gravity networks
   if (scale >= 0.25) {
     const step = 120 / scale, size = 4.5 / scale;
@@ -601,7 +626,7 @@ export function renderUnderground(painter, doc, scale, bounds, opts = {}) {
     const vis = (q) => !bounds || (q.x >= bounds.minX && q.x <= bounds.maxX && q.y >= bounds.minY && q.y <= bounds.maxY);
     const seen = new Set();
     for (const [type, list] of groups) {
-      if (type === 'culvert' || type === 'aqueduct') continue;
+      if (type === 'culvert' || type === 'aqueduct' || type === 'mine') continue;
       const color = pipeColor(type, style);
       for (const { pts } of list) {
         const L = polylineLength(pts);
@@ -632,12 +657,45 @@ export function renderUnderground(painter, doc, scale, bounds, opts = {}) {
     painter.text('⇣', node.x, node.y, { size: 9, color: '#ffffff', weight: 700 });
   }
   renderReservoirLabels(painter, tanks, scale, style, halo);
+  // Mine levels: how deep each one is, along its longest tunnel and clear of the names of areas
+  const taken = tanks.map((q) => labelPoint(q.shape, q.r.holes));
+  for (const lv of mines.levels) {
+    const pts = lv.lines.reduce((a, b) => (polylineLength(b) > polylineLength(a) ? b : a)), L = polylineLength(pts);
+    if (L * scale < 60 || !inView(pts)) continue;
+    const spot = (t) => { const p = pointAlong(pts, L * t), side = p.tx >= 0 ? -12 : 12; return { x: p.x - p.ty * side / scale, y: p.y + p.tx * side / scale }; }; // above the line on the map
+    const p = [0.5, 0.25, 0.75, 0.12, 0.88].map(spot).find((q) => !taken.some((o) => Math.abs(o.x - q.x) * scale < 60 && Math.abs(o.y - q.y) * scale < 24)) || spot(0.5);
+    taken.push(p);
+    painter.text(`−${Math.round(lv.depth)} m`, p.x, p.y, { size: 11, color: pipeColor('mine', style), halo, weight: 700 });
+  }
+  // Sloped tunnels: arrows pointing down, the depth at each point, and a mouth where one opens at the surface
+  for (const { edge, pts } of mines.slopes) {
+    if (!inView(pts)) continue;
+    const L = polylineLength(pts), px = L * scale, size = 5 / scale, color = pipeColor('mine', style), arrows = [];
+    for (let k = 1, n = Math.max(1, Math.floor(px / 45)); k <= n && px > 25; k++) {
+      const p = pointAlong(pts, (L * k) / (n + 1)), fall = pts[p.seg].z - pts[p.seg + 1].z;
+      if (Math.abs(fall) < 0.01) continue; // level here
+      const tx = p.tx * Math.sign(fall) * size, ty = p.ty * Math.sign(fall) * size;
+      arrows.push([{ x: p.x - tx - ty, y: p.y - ty + tx }, { x: p.x + tx, y: p.y + ty }, { x: p.x - tx + ty, y: p.y - ty - tx }]);
+    }
+    if (arrows.length) { painter.strokePolys(arrows, { color: halo, width: 0, px: 4.6, join: 'miter', cap: 'butt' }); painter.strokePolys(arrows, { color, width: 0, px: 2.2, join: 'miter', cap: 'butt' }); }
+    const corners = g.edgePoints(edge);
+    for (const i of [0, corners.length - 1]) if (!edge.slope[i]) painter.circle(corners[i].x, corners[i].y, 6, { fill: halo, stroke: color, px: 2.5 });
+    labelDepths(painter, g, edge, pts, scale, color, halo);
+  }
+  // The depth at each point of pipes that have one
+  for (const [type, list] of groups) if (type !== 'mine') for (const { e, pts } of list) if (e.slope) labelDepths(painter, g, e, pts, scale, pipeColor(type, style), halo);
+  // Mineshafts: a square round the pin, dashed red when water has to be pumped out or it stops above a level
+  for (const [p, s] of mines.shafts) {
+    if (!inView([p])) continue;
+    const r = 15 / scale, bad = s.water !== null || s.levels.some((q) => !q.reached);
+    painter.strokePolys([[[-r, -r], [r, -r], [r, r], [-r, r]].map(([x, y]) => ({ x: p.x + x, y: p.y + y }))], { color: bad ? UPHILL_COLOR : pipeColor('mine', style), width: 0, px: 2, closed: true, dash: bad ? [2, 1.5] : null, cap: 'butt' });
+  }
   // Wells: a ring round the pin, solid when the well reaches water and dashed when it is dry
   for (const p of wells) {
     if (!inView([p])) continue;
     const r = 15 / scale, ring = Array.from({ length: 24 }, (_, i) => ({ x: p.x + Math.cos((i / 12) * Math.PI) * r, y: p.y + Math.sin((i / 12) * Math.PI) * r }));
     const wet = wellInfo(doc, p).reaches;
-    painter.strokePolys([ring], { color: wet ? reservoirColor('aquifer', style) : UPHILL_COLOR, width: 0, px: 2, closed: true, dash: wet ? null : [2, 1.5], cap: 'butt' });
+    painter.strokePolys([ring], { color: wet ? reservoirColor({ type: 'aquifer' }, style) : UPHILL_COLOR, width: 0, px: 2, closed: true, dash: wet ? null : [2, 1.5], cap: 'butt' });
   }
 }
 

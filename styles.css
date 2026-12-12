@@ -60,6 +60,8 @@ h3.sec:first-child { margin-top: 0; }
 .swatch i { display: block; height: 16px; border-radius: 4px; margin-bottom: 4px; border: 1px solid rgba(0,0,0,.08); }
 .swatch.active { border-color: var(--accent); }
 .info { color: var(--muted); font-size: 12px; line-height: 1.45; }
+svg.sideview { display: block; width: 100%; height: auto; fill: none; margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; background: #f3f7fb; }
+svg.sideview text { stroke: none; font-size: 9px; fill: #6b5a45; }
 .info kbd { font-family: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 11px; }
 .row { display: flex; gap: 6px; }
 .row .btn { flex: 1; justify-content: center; }

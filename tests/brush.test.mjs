@@ -5,14 +5,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newDoc, serialize, deserialize } from '../src/state.js';
-import { AquiferStroke } from '../src/aquifer.js';
+import { BrushStroke } from '../src/brush.js';
 import { reservoirArea, insideReservoir, reservoirRings, labelPoint, wellInfo } from '../src/reservoirs.js';
 import { reservoirArrays, bridgeHoles, triangulate } from '../src/scene3d.js';
 import { toGeoJSON, toOSM } from '../src/exporters.js';
 import { polygonArea } from '../src/geom.js';
 
 const rect = (x0, y0, x1, y1) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
-const stroke = (doc, pts, r, opts) => { const s = new AquiferStroke(doc, opts); for (const [x, y] of pts) s.to(x, y, r); return s; };
+const stroke = (doc, pts, r, opts) => { const s = new BrushStroke(doc, opts); for (const [x, y] of pts) s.to(x, y, r); return s; };
 const share = (a, b, tol) => assert.ok(Math.abs(a / b - 1) < tol, `${a} is not within ${tol * 100}% of ${b}`);
 const triArea = (pts) => triangulate(pts).reduce((s, t) => s + Math.abs(polygonArea(t.map((i) => pts[i]))), 0);
 const ringPath = (cx, cy, R, n = 24) => Array.from({ length: n + 1 }, (_, i) => [cx + Math.cos(i / n * 2 * Math.PI) * R, cy + Math.sin(i / n * 2 * Math.PI) * R]);
@@ -105,7 +105,7 @@ test('a closed loop keeps its middle, and wandering strokes still triangulate', 
 
 test('a long stroke with a small brush stays quick', () => {
   const doc = newDoc(), t = performance.now();
-  const s = new AquiferStroke(doc);
+  const s = new BrushStroke(doc);
   for (let i = 0; i <= 300; i++) s.to(i * 30, Math.sin(i / 20) * 2000, 60);
   const ms = (performance.now() - t) / 300;
   assert.equal(doc.reservoirs.length, 1);

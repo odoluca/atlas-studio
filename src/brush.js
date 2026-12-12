@@ -1,8 +1,8 @@
-// The aquifer brush. An aquifer is natural, so its edge is painted instead of drawn corner by corner: strokes add to it
-// or cut it back. While a stroke runs the outline lives on a fine grid holding the distance to the edge (negative
+// The brush for aquifers and ore deposits. They are natural, so their edge is painted instead of drawn corner by corner:
+// strokes add to it or cut it back. While a stroke runs the outline lives on a fine grid holding the distance to the edge (negative
 // inside), which is turned back into smooth outlines with holes after every move.
-import { uid, polygonArea, pointInPolygon, bbox, simplify } from './geom.js?v=2.7.0';
-import { RESERVOIR_TYPES, reservoirRings, insideReservoir, wallDistance2 } from './reservoirs.js?v=2.7.0';
+import { uid, polygonArea, pointInPolygon, bbox, simplify } from './geom.js?v=2.8.0';
+import { RESERVOIR_TYPES, reservoirRings, insideReservoir, wallDistance2 } from './reservoirs.js?v=2.8.0';
 
 const MAX_CELLS = 1e6, GOOD_CELLS = 1.5e5;
 
@@ -123,7 +123,7 @@ class EdgeField {
   }
 }
 
-/** True when a brush of radius r going from a to b touches the aquifer. */
+/** True when a brush of radius r going from a to b touches the area. */
 function touches(q, a, b, r) {
   const box = bbox(q.pts);
   if (Math.max(a.x, b.x) + r < box.minX || Math.min(a.x, b.x) - r > box.maxX || Math.max(a.y, b.y) + r < box.minY || Math.min(a.y, b.y) - r > box.maxY) return false;
@@ -136,19 +136,20 @@ function touches(q, a, b, r) {
 }
 
 /**
- * One brush stroke on the aquifers of a map. Painting extends the first aquifer it touches, which keeps its name and
- * depth, and any others it reaches join that one; away from any aquifer it starts a new one with `props`. Erasing
- * trims every aquifer it passes, and may split one in two or leave a hole.
+ * One brush stroke on the natural areas of a map. Painting extends the first area of its kind it touches, which keeps
+ * its name and depth, and any others it reaches join that one; elsewhere it starts a new one with `props` (type, ore,
+ * name, depth, height). Erasing trims every area whose type is in `types`, and may split one in two or leave a hole.
  */
-export class AquiferStroke {
-  constructor(doc, { erase = false, props = {} } = {}) { Object.assign(this, { doc, erase, props, last: null, works: [], changed: false }); }
-  /** The aquifers this stroke painted or trimmed, largest first. */
+export class BrushStroke {
+  constructor(doc, { erase = false, props = {}, types = ['aquifer'] } = {}) { Object.assign(this, { doc, erase, props: { type: 'aquifer', ...props }, types, last: null, works: [], changed: false }); }
+  applies(q) { return RESERVOIR_TYPES[q.type]?.natural && (this.erase ? this.types.includes(q.type) : q.type === this.props.type && q.ore === this.props.ore); }
+  /** The areas this stroke painted or trimmed, largest first. */
   get parts() { return this.works.flatMap((w) => w.parts); }
-  /** Brush on to x,y with radius r. Returns true when an aquifer changed. */
+  /** Brush on to x,y with radius r. Returns true when an area changed. */
   to(x, y, r) {
     const b = { x, y }, a = this.last || b, doc = this.doc;
     this.last = b;
-    const mine = new Set(this.parts), hit = doc.reservoirs.filter((q) => RESERVOIR_TYPES[q.type]?.natural && !mine.has(q) && touches(q, a, b, r));
+    const mine = new Set(this.parts), hit = doc.reservoirs.filter((q) => this.applies(q) && !mine.has(q) && touches(q, a, b, r));
     const work = (box, base) => { const w = { field: new EdgeField(box, r), base, ids: [], parts: [] }; this.works.push(w); return w; };
     let changed = false;
     if (this.erase) {
@@ -164,9 +165,9 @@ export class AquiferStroke {
     return changed;
   }
   rebuild(w) {
-    const { id, name = '', depth = 0, height = 0 } = w.base || this.props, old = new Set(w.parts);
+    const { id, type, ore, name = '', depth = 0, height = 0 } = w.base || this.props, old = new Set(w.parts);
     if (!w.ids.length) w.ids.push(id || uid('r'));
-    w.parts = w.field.outlines().map((o, i) => ({ id: (w.ids[i] ||= uid('r')), type: 'aquifer', name, pts: o.pts, ...(o.holes.length ? { holes: o.holes } : {}), depth, height, painted: true }));
+    w.parts = w.field.outlines().map((o, i) => ({ id: (w.ids[i] ||= uid('r')), type, ...(ore ? { ore } : {}), name, pts: o.pts, ...(o.holes.length ? { holes: o.holes } : {}), depth, height, painted: true }));
     this.doc.reservoirs = [...this.doc.reservoirs.filter((q) => !old.has(q)), ...w.parts];
   }
 }

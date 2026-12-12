@@ -1,8 +1,8 @@
 // Document model, serialization, and undo history.
-import { Terrain } from './terrain.js?v=2.7.0';
-import { RoadGraph } from './roads.js?v=2.7.0';
-import { PIPE_TYPES, newUnderground } from './underground.js?v=2.7.0';
-import { reservoirsToJSON, reservoirsFromJSON } from './reservoirs.js?v=2.7.0';
+import { Terrain } from './terrain.js?v=2.8.0';
+import { RoadGraph } from './roads.js?v=2.8.0';
+import { PIPE_TYPES, newUnderground } from './underground.js?v=2.8.0';
+import { reservoirsToJSON, reservoirsFromJSON } from './reservoirs.js?v=2.8.0';
 
 export const FORMAT_VERSION = 2;
 
@@ -24,13 +24,14 @@ export const DEFAULT_SETTINGS = {
 };
 
 export function newDoc(name = 'Untitled map') {
+  const terrain = new Terrain();
   return {
     version: FORMAT_VERSION,
     name,
     settings: { ...DEFAULT_SETTINGS },
-    terrain: new Terrain(),
+    terrain,
     roads: new RoadGraph(),
-    underground: newUnderground(),
+    underground: newUnderground(terrain),
     reservoirs: [],
     places: [],
     labels: [],
@@ -68,6 +69,7 @@ export function deserialize(j) {
   doc.terrain = Terrain.fromJSON(j.terrain);
   doc.roads = RoadGraph.fromJSON(j.roads);
   doc.underground = RoadGraph.fromJSON(j.underground, PIPE_TYPES);
+  doc.underground.ground = doc.terrain;
   doc.reservoirs = reservoirsFromJSON(j.reservoirs);
   doc.places = Array.isArray(j.places) ? j.places.filter((p) => typeof p.x === 'number' && typeof p.y === 'number') : [];
   doc.labels = Array.isArray(j.labels) ? j.labels.filter((p) => typeof p.x === 'number' && typeof p.y === 'number') : [];

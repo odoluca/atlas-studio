@@ -40,6 +40,7 @@ reason (the exit code is then 1). A file is written only when every command succ
    `add-building`.
 5. `lay-networks` for water mains, sewers and storm drains under the streets, or `add-pipe` for single pipes.
    `add-reservoir` and `add-well` add underground water; draw pipes to them with `add-pipe`.
+   For a mine, `paint-ore`, then `add-mineshaft`, then `add-tunnel` from the shaft at the depth of the ore.
 6. `check`, read `info`, and fix what looks wrong. `ground` tells you the height, material and whether there is
    water at any point, which is how to find the coast before placing a harbour or a bridge.
 
@@ -69,9 +70,9 @@ A batch is a JSON array of steps; each step is `{"cmd": <command>, ...its argume
 | Command | Arguments | Does |
 |---|---|---|
 | `new` | `name`, `overwrite` | Create an empty map. Refuses to replace a file unless `overwrite` is true. |
-| `info` | `roads` (false: count only) | Name, style, sea level, height range, painted areas, every road / roundabout / place / label / reservoir / well, pipe counts, building counts. |
+| `info` | `roads` (false: count only) | Name, style, sea level, height range, painted areas, every road / roundabout / place / label / reservoir / well / mine level, pipe counts, building counts. |
 | `ground` | `x`,`y` or `pts` | Height, material and water at points. |
-| `check` | | `clean` plus a list of `issues`: unknown categories, places in the sea, roads through water without a bridge, sewers that run uphill, dry wells. |
+| `check` | | `clean` plus a list of `issues`: unknown categories, places in the sea, roads through water without a bridge, sewers that run uphill, dry wells, shafts that stop above their tunnels. |
 | `rename` | `name` | |
 | `settings` | any of `style` (atlas, soft, night), `contourInterval`, `showContours`, `contourLabels`, `showHillshade`, `exaggeration`, `showTrees`, `showCompass`, `originLat`, `originLon`, `northBearing`, `autoBuildings`, `buildingStyle`, `buildingDensity` | Map settings. |
 | `sea-level` | `level` | Ground below this height is sea. |
@@ -84,9 +85,12 @@ A batch is a JSON array of steps; each step is `{"cmd": <command>, ...its argume
 | `add-place` / `edit-place` / `remove-place` | `x`,`y`,`name`,`category`; edit and remove find by `id` or `name` | A point of interest. `node scripts/atlas.mjs help` lists the categories (hospital, police, fire, school, harbor, park, cafe, …). |
 | `add-label` / `edit-label` / `remove-label` | `x`,`y`,`text`,`kind` (city, district, water, park), `size`, `angle`; edit and remove find by `id` or `text` | Free text on the map. |
 | `add-building` / `remove-building` | a footprint `pts`, or a rectangle `x`,`y`,`w`,`d`,`angle`; `levels`, `name` | A drawn building (3.2 m per level). Automatic buildings keep out of its way. |
-| `add-pipe` / `remove-pipe` | `pts`, `type` (water, sewer, storm, culvert, aqueduct), `name`, `depth`; remove by `id`, `name` or `"laid":true` | An underground pipe. Sewers, storm drains, culverts and aqueducts flow from the first point to the last. An end within 12 m of a well or a reservoir's wall joins it, unless a pipe is closer. |
+| `add-pipe` / `remove-pipe` | `pts`, `type` (water, sewer, storm, culvert, aqueduct), `name`, `depth`, `endDepth` or `depths`; remove by `id`, `name` or `"laid":true` | An underground pipe. With one `depth` it follows the ground; with `depths` (one for each point) or `endDepth` it runs straight from point to point, under hills. Sewers, storm drains, culverts and aqueducts flow from the first point to the last. An end within 12 m of a well or a reservoir's wall joins it, unless a pipe is closer. |
 | `add-reservoir` / `edit-reservoir` / `remove-reservoir` | an outline `pts`, a rectangle `x`,`y`,`w`,`d`,`angle`, or a circle `x`,`y`,`r`; `type` (drinking, stormtank, cistern, aquifer), `name`, `depth` (to its top), `height`; edit with `set` {name, type, depth, height, r} | Underground water storage; returns its `capacity` in m³. Water pipes join drinking and cistern, storm drains join stormtank. |
 | `paint-aquifer` | `pts` (or `x`,`y`), `r`, `name`, `depth`, `height`, `erase` | Paint an aquifer with a round brush, for a natural edge. A stroke touching an aquifer extends it and joins any others it reaches; `"erase":true` cuts aquifers back. Returns the `aquifers` it made or changed. |
+| `add-mineshaft` | `x`,`y`,`name`,`depth` | A mineshaft (a place of category `mineshaft`). Without `depth` it goes down to its deepest tunnel. |
+| `add-tunnel` | `pts`, `depth`, `endDepth`, `name` | A mine tunnel, `depth` metres below the top of its shaft. Joins shafts, and tunnels of the same depth, within 12 m. With `endDepth` it slopes evenly from `depth` to `endDepth`, and `depths` gives one depth for each point; 0 is the surface. Remove with `remove-pipe`. |
+| `paint-ore` | `pts` (or `x`,`y`), `r`, `ore` (coal, iron, copper, gold, salt), `name`, `depth`, `height`, `erase` | Paint an ore deposit with a round brush. |
 | `add-well` | `x`,`y`,`name`,`depth` | A well (a place of category `well`). Without `depth` it goes down into the aquifer below it. |
 | `lay-networks` | `kinds` (default water, sewer, storm) | Pipes under every street at once, flowing to a sewage works and to the water; adds a sewage works and a water tower if the map has none. |
 | `set-flow` | | Turns sewers, storm drains and aqueducts to flow the right way. |
@@ -102,6 +106,8 @@ Good to know:
   `edit-road` and `remove-road` with `name` act on all of them.
 - **Raise land a little past the road ends.** A `polygon` area gets a soft rim about 12 m wide; a road that ends
   on the rim sits lower than the rest, and `check` may then report a sewer running uphill from it.
+- **Mine levels are flat.** Tunnels of one depth that join make a level; tunnels of different depths never meet, and
+  only a shaft links them. A tunnel reaches ore when its depth lies between the top and bottom of the deposit.
 - **Wells need an aquifer.** The top of an `aquifer` is the water table. A well over it that goes deep enough has
   `reachesWater` true; elsewhere it is dry. Pipes never join an aquifer directly, only its wells.
 - Commands that only read (`info`, `ground`, `check`) never write the file.
@@ -130,7 +136,10 @@ Good to know:
 ```
 
 - An edge runs from node `a` through its bend points `pts` to node `b`; nodes are shared where roads meet.
-- `underground` is left out when the map has no pipes. Laid pipes carry `"auto": true`.
+- `underground` is left out when the map has no pipes. Laid pipes carry `"auto": true`. A pipe with its own depths has
+  `slope`: the depth at `a`, at each point of `pts`, and at `b`.
+- A mine tunnel is an edge of type `mine` in `underground` (a sloped one has `slope`: the depth at `a`, at each point of `pts`, and at `b`), and a mineshaft a place with an optional `depth`. Ore deposits
+  are kept in `reservoirs` as type `ore`, with `ore` naming what it is.
 - `reservoirs` is left out when there are none. A brush-painted aquifer has `"painted": true` (its outline is drawn as it
   is, without rounding) and may have `holes`, a list of outlines. `depth` and `height` are left out when they are the type's default;
   round ones also have `"shape": "circle"`, `cx`, `cy` and `r`. A well is a place with an optional `depth`.

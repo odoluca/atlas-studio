@@ -1,19 +1,20 @@
 // Atlas Studio editor: view, tools, panels, history, autosave, export.
-import { newDoc, serialize, deserialize, History } from './state.js?v=2.7.0';
-import { MAT } from './terrain.js?v=2.7.0';
-import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.7.0';
-import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.7.0';
-import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.7.0';
-import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.7.0';
-import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.7.0';
-import { makeExample } from './sample.js?v=2.7.0';
-import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.7.0';
-import { APP_VERSION } from './version.js?v=2.7.0';
-import { DEFAULT_3D } from './scene3d.js?v=2.7.0';
-import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, reverseEdge } from './underground.js?v=2.7.0';
-import { RESERVOIR_TYPES, reservoirRings, reservoirArea, insideReservoir, wallDistance2, moveReservoir, reservoirCapacity, reservoirHeight, reservoirsToJSON, reservoirsFromJSON, formatVolume, circlePoints, snapToWater, snapToWaterFirst, connectedNodes, reattach, stormOutlets, hasWaterSource, isWell, wellInfo, wellNodes } from './reservoirs.js?v=2.7.0';
-import { AquiferStroke } from './aquifer.js?v=2.7.0';
-import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength, bbox } from './geom.js?v=2.7.0';
+import { newDoc, serialize, deserialize, History } from './state.js?v=2.8.0';
+import { MAT } from './terrain.js?v=2.8.0';
+import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.8.0';
+import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.8.0';
+import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.8.0';
+import { depthText, CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.8.0';
+import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.8.0';
+import { makeExample } from './sample.js?v=2.8.0';
+import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.8.0';
+import { APP_VERSION } from './version.js?v=2.8.0';
+import { DEFAULT_3D } from './scene3d.js?v=2.8.0';
+import { PIPE_TYPES, WATER_PIPES, pipeDepth, tunnelColor, pipeColor, pipeLine, slopePipe, setDepthAt, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, reverseEdge } from './underground.js?v=2.8.0';
+import { RESERVOIR_TYPES, WATER_STORES, ORES, oreTonnes, formatTonnes, reservoirLabel, isShaft, reservoirRings, reservoirArea, insideReservoir, wallDistance2, moveReservoir, reservoirCapacity, reservoirHeight, reservoirsToJSON, reservoirsFromJSON, formatVolume, circlePoints, snapToWater, snapToWaterFirst, connectedNodes, reattach, stormOutlets, hasWaterSource, isWell, wellInfo, wellNodes, snapToTunnel } from './reservoirs.js?v=2.8.0';
+import { BrushStroke } from './brush.js?v=2.8.0';
+import { mineReport, levelOf, slopeOf, shaftNodes, makeSloped, makeLevel, setLevelDepth } from './mines.js?v=2.8.0';
+import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength, bbox } from './geom.js?v=2.8.0';
 
 const $ = (id) => document.getElementById(id);
 
@@ -41,9 +42,14 @@ const DEFAULT_TS = {
   label: { kind: 'district', text: '' },
   building: { mode: 'rect', levels: 2, align: true, name: '' },
   roundabout: { radius: 14 },
-  underground: { mode: 'pipe', tank: 'drinking', tankShape: 'rect', tankDepth: 0, tankHeight: 0, tankName: '', brush: 'add', radius: 120, wellDepth: 0, wellName: '', type: 'water', name: '', depth: 0, snap: true, smooth: true, layWater: true, laySewer: true, layStorm: true, show: 'all' },
+  underground: { mode: 'pipe', tank: 'drinking', tankShape: 'rect', tankDepth: 0, tankHeight: 0, tankName: '', brush: 'add', radius: 120, wellDepth: 0, wellName: '', mine: 'shaft', shaftDepth: 0, shaftName: '', tunnelDepth: 60, tunnelName: '', ore: 'coal', oreDepth: 0, oreHeight: 0, oreName: '', type: 'water', name: '', depth: 0, snap: true, smooth: true, layWater: true, laySewer: true, layStorm: true, show: 'all' },
   eraser: { radius: 30, roads: true, places: true, labels: true, buildings: true, pipes: true, reservoirs: true, aquifers: true },
 };
+
+const BRUSH_FIELDS = [
+  { type: 'seg', key: 'brush', label: 'Brush', options: [['add', 'Paint'], ['erase', 'Erase']] },
+  { type: 'range', key: 'radius', label: 'Brush size', min: 5, max: 800, step: 5, unit: ' m' },
+];
 
 class App {
   constructor() {
@@ -173,15 +179,18 @@ class App {
       label: 'Click to add a label. Edit text, kind, size and angle in the Selection panel.',
       building: 'Drag a rectangle (aligned to the nearest road) or switch to Polygon and click corners. Automatic buildings keep clear of yours.',
       roundabout: 'Click a junction to add a roundabout; click it again to remove it. Set the radius in the tool settings.',
-      underground: 'Click to place points, double-click or Enter to finish, or drag freehand. Pipes join pipes of the same network only.',
-      eraser: 'Drag to erase roads, places, labels and hand-drawn buildings (pipes too in the underground view). Use the Paint tool with Land to clear terrain paint.',
+      underground: 'Set the depth, then click a point. [ and ] change the depth of the next one. Double-click or Enter to finish.',
+      eraser: 'Drag to erase roads, places, labels and hand-drawn buildings (pipes and mines too in the underground view). Use the Paint tool with Land to clear terrain paint.',
     };
     const ugHints = {
       tank: 'Draw the outline of a reservoir: drag a rectangle or circle, or click the corners of a polygon. Pipes snap to its walls.',
       well: 'Click to dig a well. Over an aquifer it goes down to the water; elsewhere it is dry. Water pipes snap to it.',
     };
-    if (this.paintingAquifer()) ugHints.tank = this.ts.underground.brush === 'erase' ? 'Drag to cut an aquifer back. [ and ] change the brush size.' : 'Drag to paint an aquifer. Start on one to extend it; [ and ] change the brush size.';
-    $('hint').textContent = this.draft?.hint || (this.tool === 'underground' && ugHints[this.ts.underground.mode]) || hints[this.tool] || '';
+    const uts = this.ts.underground, kind = this.brushKind();
+    ugHints.mine = uts.mine === 'shaft' ? 'Click to sink a mineshaft. Tunnels snap to it at any depth.' : 'Set the depth, then click a point. [ and ] change the depth of the next one. Double-click or Enter to finish.';
+    const what = kind === 'ore' ? 'an ore deposit' : 'an aquifer';
+    const brushHint = kind && (uts.brush === 'erase' ? `Drag to cut ${what} back. [ and ] change the brush size.` : `Drag to paint ${what}. Start on one to extend it.`);
+    $('hint').textContent = this.draft?.hint || brushHint || (this.tool === 'underground' && ugHints[uts.mode]) || hints[this.tool] || '';
     $('statusTool').textContent = TOOLS.find((t) => t.id === this.tool)?.label || '';
   }
   bindUI() {
@@ -258,6 +267,7 @@ class App {
         label.textContent = f.label; label.appendChild(vs); wrap.appendChild(label);
         const input = document.createElement('input'); input.type = 'range'; input.min = f.min; input.max = f.max; input.step = f.step || 1; input.value = val;
         input.oninput = () => { const v = parseFloat(input.value); vs.textContent = fmt(v, f); onChange(f.key, v); };
+        if (f.done) input.onchange = f.done;
         wrap.appendChild(input);
         wrap._update = (v) => { input.value = v; vs.textContent = fmt(v, f); };
         wrap.dataset.key = f.key;
@@ -291,7 +301,7 @@ class App {
     const ts = this.ts[this.tool] || {};
     const set = (k, v) => {
       ts[k] = v; prefs.set('ts.' + this.tool, ts); this.dirty = true;
-      if (this.tool === 'underground' && ['mode', 'tank', 'brush'].includes(k)) { this.draft = null; this.hover = null; this.renderToolSettings(); this.updateHint(); }
+      if (this.tool === 'underground' && ['mode', 'tank', 'brush', 'mine'].includes(k)) { this.draft = null; this.hover = null; this.renderToolSettings(); this.updateHint(); }
     };
     const roadTypes = Object.entries(ROAD_TYPES).map(([k, v]) => [k, v.label]);
     const title = { type: 'section', label: TOOLS.find((t) => t.id === this.tool).label + ' settings' };
@@ -344,35 +354,54 @@ class App {
         { type: 'text', key: 'name', label: 'Name (optional)', placeholder: 'Name for the next building' },
         { type: 'info', html: 'Rectangle: press and drag. Circle: press at the centre and drag out the radius. Polygon: click each corner, then click the first corner, double-click or press <kbd>Enter</kbd> to close. Hand-drawn buildings are kept when automatic buildings regenerate, and automatic ones keep clear of them.' }); break;
       case 'underground': schema.push(
-        { type: 'seg', key: 'show', label: 'Show', options: [['all', 'All'], ['water', 'Water'], ['sewer', 'Sewers'], ['storm', 'Storm']] },
-        { type: 'seg', fit: true, key: 'mode', label: 'Add', options: [['pipe', 'Pipes'], ['well', 'Wells'], ['tank', 'Reservoirs']] },
+        { type: 'seg', key: 'show', label: 'Show', options: [['all', 'All'], ['water', 'Water'], ['sewer', 'Sewers'], ['storm', 'Storm'], ['mines', 'Mines']] },
+        { type: 'seg', fit: true, key: 'mode', label: 'Add', options: [['pipe', 'Pipes'], ['well', 'Wells'], ['tank', 'Reservoirs'], ['mine', 'Mines']] },
         ...(ts.mode === 'tank' ? [
-          { type: 'swatches', key: 'tank', label: 'Reservoir', options: Object.entries(RESERVOIR_TYPES).map(([k, v]) => [k, v.label, v.color]) },
-          ...(this.paintingAquifer() ? [
-            { type: 'seg', key: 'brush', label: 'Brush', options: [['add', 'Paint'], ['erase', 'Erase']] },
-            { type: 'range', key: 'radius', label: 'Brush size', min: 5, max: 800, step: 5, unit: ' m' },
-          ] : [
+          { type: 'swatches', key: 'tank', label: 'Reservoir', options: Object.entries(WATER_STORES).map(([k, v]) => [k, v.label, v.color]) },
+          ...(this.brushKind() ? BRUSH_FIELDS : [
             { type: 'seg', fit: true, key: 'tankShape', label: 'Shape', options: [['rect', 'Rectangle'], ['circle', 'Circle'], ['poly', 'Polygon']] },
           ]),
-          ...(this.paintingAquifer() && ts.brush === 'erase' ? [] : [
-            { type: 'text', key: 'tankName', label: 'Name (optional)', placeholder: this.paintingAquifer() ? 'e.g. Chalk Aquifer' : 'e.g. Hilltop Reservoir' },
-            { type: 'range', key: 'tankDepth', label: this.paintingAquifer() ? 'Depth to the water table' : 'Depth to the top', min: 0, max: 80, step: 0.5, unit: ' m', zeroLabel: 'type default' },
-            { type: 'range', key: 'tankHeight', label: this.paintingAquifer() ? 'Thickness' : 'Height', min: 0, max: 60, step: 0.5, unit: ' m', zeroLabel: 'type default' },
+          ...(this.brushKind() && ts.brush === 'erase' ? [] : [
+            { type: 'text', key: 'tankName', label: 'Name (optional)', placeholder: this.brushKind() ? 'e.g. Chalk Aquifer' : 'e.g. Hilltop Reservoir' },
+            { type: 'range', key: 'tankDepth', label: this.brushKind() ? 'Depth to the water table' : 'Depth to the top', min: 0, max: 80, step: 0.5, unit: ' m', zeroLabel: 'type default' },
+            { type: 'range', key: 'tankHeight', label: this.brushKind() ? 'Thickness' : 'Height', min: 0, max: 60, step: 0.5, unit: ' m', zeroLabel: 'type default' },
           ]),
-          { type: 'info', html: this.paintingAquifer()
+          { type: 'info', html: this.brushKind()
             ? 'An <b>aquifer</b> is natural water-filled ground, so you paint it. Its top is the <b>water table</b>, and only wells reach it. A stroke that touches an aquifer extends it and keeps its name and depth; a stroke that links two makes them one. The name and depth here are for new aquifers.'
             : 'Capacity is worked out from the area and height. Water mains and aqueducts join drinking water reservoirs and cisterns; storm drains and culverts join storm tanks.' },
         ] : ts.mode === 'well' ? [
           { type: 'text', key: 'wellName', label: 'Name (optional)', placeholder: 'e.g. Old Town Well' },
           { type: 'range', key: 'wellDepth', label: 'Depth', min: 0, max: 200, step: 1, unit: ' m', zeroLabel: 'down to the water' },
           { type: 'info', html: 'Paint an aquifer first (under Reservoirs), then dig wells over it. A solid ring means the well reaches the water table; a dashed red ring means it is dry.' },
+        ] : ts.mode === 'mine' ? [
+          { type: 'seg', fit: true, key: 'mine', label: 'Part of the mine', options: [['shaft', 'Shaft'], ['tunnel', 'Tunnel'], ['ore', 'Ore']] },
+          ...(ts.mine === 'shaft' ? [
+            { type: 'text', key: 'shaftName', label: 'Name (optional)', placeholder: 'e.g. No. 1 Shaft' },
+            { type: 'range', key: 'shaftDepth', label: 'Depth', min: 0, max: 600, step: 5, unit: ' m', zeroLabel: 'down to its tunnels' },
+            { type: 'info', html: 'A <b>shaft</b> is the way down. Place it first, then draw tunnels from it. A dashed red square means water has to be pumped out, or the shaft stops above one of its tunnels.' },
+          ] : ts.mine === 'tunnel' ? [
+            { type: 'range', key: 'tunnelDepth', label: 'Depth of the next point', min: 0, max: 600, step: 5, unit: ' m', zeroLabel: 'at the surface' },
+            { type: 'text', key: 'tunnelName', label: 'Name (optional)', placeholder: 'e.g. East Drift' },
+            { type: 'info', html: 'Set the depth, click a point, change the depth, click the next. While drawing, <kbd>[</kbd> and <kbd>]</kbd> move the depth 5 m up or down, and 25 m with <kbd>Shift</kbd>. Keep one depth for a <b>level</b>; change it for a <b>slope</b>. Start or end at the surface (0 m) to drive into the mine without a shaft.' },
+            { type: 'info', html: 'An end drawn onto a shaft or a tunnel joins it, and on a tunnel it takes the depth of that tunnel. Other tunnels are crossed without meeting. Dashed red marks stretches that need pumps.' },
+          ] : [
+            { type: 'swatches', key: 'ore', label: 'Ore', options: Object.entries(ORES).map(([k, v]) => [k, v.label, v.color]) },
+            ...BRUSH_FIELDS,
+            ...(ts.brush === 'erase' ? [] : [
+              { type: 'text', key: 'oreName', label: 'Name (optional)', placeholder: 'e.g. Main Seam' },
+              { type: 'range', key: 'oreDepth', label: 'Depth to the top', min: 0, max: 600, step: 5, unit: ' m', zeroLabel: 'type default' },
+              { type: 'range', key: 'oreHeight', label: 'Thickness', min: 0, max: 200, step: 1, unit: ' m', zeroLabel: 'type default' },
+            ]),
+            { type: 'info', html: `An <b>ore deposit</b> is natural, so you paint it. Unless you set them, its top is ${RESERVOIR_TYPES.ore.depth} m down and it is ${RESERVOIR_TYPES.ore.height} m thick, so tunnels ${PIPE_TYPES.mine.depth} m down reach it. Select a tunnel or a deposit to see how much of it the mine reaches.` },
+          ]),
         ] : [
-        { type: 'swatches', key: 'type', label: 'Draw',  options: Object.entries(PIPE_TYPES).map(([k, v]) => [k, v.label, v.color]) },
+        { type: 'swatches', key: 'type', label: 'Draw',  options: Object.entries(WATER_PIPES).map(([k, v]) => [k, v.label, v.color]) },
         { type: 'text', key: 'name', label: 'Name (optional)', placeholder: 'e.g. Harbour Interceptor' },
-        { type: 'range', key: 'depth', label: 'Depth', min: 0, max: 30, step: 0.5, unit: ' m', zeroLabel: 'type default' },
+        { type: 'range', key: 'depth', label: 'Depth of the next point', min: 0, max: 30, step: 0.5, unit: ' m', zeroLabel: 'type default' },
         { type: 'check', key: 'snap', label: 'Snap to the same network' },
         { type: 'check', key: 'smooth', label: 'Smooth freehand strokes' },
-        { type: 'info', html: 'Draw like roads. Sewers, storm drains, culverts and aqueducts flow the way you draw them: arrows show the flow, and dashed red marks a stretch that runs uphill and needs pumping. Select a pipe to reverse its flow.' },
+        { type: 'info', html: 'Set the depth, click a point, change the depth, click the next. While drawing, <kbd>[</kbd> and <kbd>]</kbd> move the depth 0.5 m up or down, and 2.5 m with <kbd>Shift</kbd>. With one depth a pipe follows the ground; with different depths it runs <b>straight</b> from point to point, so it can pass under a hill. An end drawn onto a pipe that has its own depth takes that depth.' },
+        { type: 'info', html: 'Sewers, storm drains, culverts and aqueducts flow the way you draw them: arrows show the flow, and dashed red marks a stretch that runs uphill and needs pumping, or comes out of the ground. Select a pipe to reverse its flow.' },
         { type: 'section', label: 'Lay under streets' },
         { type: 'check', key: 'layWater', label: 'Water mains' },
         { type: 'check', key: 'laySewer', label: 'Sewers' },
@@ -386,9 +415,9 @@ class App {
         { type: 'check', key: 'places', label: 'Erase places' },
         { type: 'check', key: 'labels', label: 'Erase labels' },
         { type: 'check', key: 'buildings', label: 'Erase hand-drawn buildings' },
-        { type: 'check', key: 'pipes', label: 'Erase pipes (in the underground view)' },
+        { type: 'check', key: 'pipes', label: 'Erase pipes and mine tunnels (in the underground view)' },
         { type: 'check', key: 'reservoirs', label: 'Erase tanks and cisterns (in the underground view)' },
-        { type: 'check', key: 'aquifers', label: 'Trim aquifers (in the underground view)' }); break;
+        { type: 'check', key: 'aquifers', label: 'Trim aquifers and ore deposits (in the underground view)' }); break;
       case 'select': schema.push({ type: 'info', html: 'Click to select. Drag a place or label to move it. Drag a road handle to reshape it; <kbd>Delete</kbd> removes the selected point or feature. <kbd>Ctrl+D</kbd> duplicates a place or label.' }); break;
       case 'pan': schema.push({ type: 'info', html: 'Drag to pan, scroll to zoom, <kbd>F</kbd> fits the map, <kbd>+</kbd>/<kbd>−</kbd> zoom. Hold <kbd>Space</kbd> with any tool to pan.' }); break;
     }
@@ -434,7 +463,7 @@ class App {
       { type: 'range', key: 'buildingDensity', label: 'Density', min: 0.4, max: 1.6, step: 0.05, pct: true },
       { type: 'info', html: 'Map-wide defaults. Buildings line roads marked “Generate buildings”, facing the street, set back from other roads and never on water, parks or forest. Select a road to give it its own style and density. Turning automatic buildings off freezes the current ones.' },
       { type: 'section', label: 'Map' },
-      { type: 'stats', rows: [['Roads', 'stRoads'], ['Buildings', 'stBuildings'], ['Places', 'stPlaces'], ['Labels', 'stLabels'], ['Pipes', 'stPipes'], ['Reservoirs', 'stTanks'], ['Terrain tiles', 'stTiles']] },
+      { type: 'stats', rows: [['Roads', 'stRoads'], ['Buildings', 'stBuildings'], ['Places', 'stPlaces'], ['Labels', 'stLabels'], ['Pipes', 'stPipes'], ['Mine tunnels', 'stTunnels'], ['Reservoirs', 'stTanks'], ['Terrain tiles', 'stTiles']] },
       { type: 'buttons', buttons: [{ label: 'Fit to map', onClick: () => this.fit() }, { label: 'Remove hidden roads', onClick: () => this.removeHiddenRoads() }] },
       { type: 'info', html: 'Roads left completely underneath a wider road (a street under a new avenue) are removed automatically when you draw roads or blocks. “Remove hidden roads” runs the same clean-up on demand, for example after reshaping.' },
     ];
@@ -451,43 +480,148 @@ class App {
     const joined = wellNodes(this.doc.underground, p).length ? 'A water pipe is joined to it.' : 'Draw a water main from it to supply the town.';
     return `${w.depth} m deep, drawing from ${w.aquifer.name ? `“${escHtml(w.aquifer.name)}”` : 'the aquifer'}. The water table is ${down}. ${joined}`;
   }
+  shaftText(p) {
+    const s = mineReport(this.doc).shafts.get(p), at = [...new Set(s.levels.map((q) => `${Math.round(q.depth)} m`))], short = s.levels.filter((q) => !q.reached);
+    const out = [`${s.depth} m deep. ${at.length ? `Tunnels leave it at ${at.join(', ')}.` : 'No tunnels yet: draw them from here with Tunnel.'}`];
+    if (short.length) out.push(`<b style="color:#d9462f">It stops above the tunnels at ${short.map((q) => `${Math.round(q.depth)} m`).join(', ')}</b>: make it deeper.`);
+    if (s.ore.length) out.push(`It goes into ${s.ore.map((r) => this.bodyName(r)).join(', ')}.`);
+    if (s.water !== null) out.push(`<b style="color:#d9462f">Needs pumps</b>: it goes below the water table, which is ${s.water.toFixed(1)} m down here.`);
+    return out.join('<br>');
+  }
+  tunnelText(e) {
+    const rep = mineReport(this.doc), lv = levelOf(rep, e.id), m = (v) => `${Math.round(v).toLocaleString('en-US')} m`;
+    const ore = (w) => [...w.ore].map(([r, L]) => `${m(L)} of ${this.bodyName(r)}`).join(' and '), pumps = (w) => `<b style="color:#d9462f">${m(w.wetLength)} needs pumps</b>, because it runs below the water table.`;
+    if (e.slope) {
+      const sl = slopeOf(rep, e.id), fall = sl.drop, grade = sl.grade;
+      const end = (q) => (q.surface ? 'at the surface' : q.level ? `on the ${Math.round(q.depth)} m level` : q.shaft ? `at ${q.shaft.name ? `“${escHtml(q.shaft.name)}”` : 'a mineshaft'}` : q.slope ? 'on another slope' : `in solid rock, ${Math.round(q.depth)} m down`);
+      const out = [`${m(sl.length)} long, ${fall < 0.5 ? 'with no slope' : `${m(fall)} from top to bottom, 1 in ${(1 / grade).toFixed(grade > 0.2 ? 1 : 0)} (${Math.round(grade * 100)}%) at its steepest`}.${grade > 1 ? ' That needs ladders or a hoist.' : grade > 0.2 ? ' Too steep for trucks, which manage about 1 in 7: it would use a conveyor or a rope.' : ''}`];
+      out.push(`It starts ${end(sl.ends[0])} and ends ${end(sl.ends[1])}.`);
+      if (!sl.access) out.push('<b style="color:#d9462f">Nothing leads to it</b>: join an end to a shaft or a level, or bring one end to the surface.');
+      if (sl.open) out.push('<b style="color:#d9462f">It comes out of the ground on the way</b>: make it deeper or move it.');
+      if (sl.ore.size) out.push(`It runs through ${ore(sl)}.`);
+      if (sl.wetLength) out.push(pumps(sl));
+      return out.join('<br>') + this.sideView(sl);
+    }
+    if (!lv) return '';
+    const own = m(polylineLength(roadGeometry(this.doc.underground, e))), names = lv.shafts.map((p) => (p.name ? `“${escHtml(p.name)}”` : 'a mineshaft'));
+    const out = [`${own} long${lv.edges.length > 1 ? `, on a level with ${m(lv.length)} of tunnels` : ''}. ${names.length ? `Reached from ${names.join(' and ')}.` : lv.access ? 'Reached by a sloped tunnel.' : '<b style="color:#d9462f">Nothing leads to it</b>: place a shaft on it, or draw a sloped tunnel to it.'}`];
+    out.push(lv.ore.size ? `This level runs through ${ore(lv)}.` : 'This level is in plain rock: no ore at this depth.');
+    if (lv.wetLength) out.push(pumps(lv));
+    return out.join('<br>');
+  }
+  pipeText(e) {
+    const g = this.doc.underground, t = PIPE_TYPES[e.type], line = pipeLine(g, this.doc.terrain, e), L = polylineLength(line.pts), fall = line.pts[0].z - line.pts[line.pts.length - 1].z, up = uphillPipes(g, this.doc.terrain).get(e.id);
+    const out = [`${Math.round(L)} m long${e.slope ? ', straight from point to point' : ', following the ground'}. `];
+    if (!t.gravity) out[0] += 'Pressurised: water can flow either way.';
+    else if (up) out[0] += `<b style="color:#d9462f">Runs up to ${up.toFixed(1)} m uphill against its flow</b>: ${e.slope ? 'make the points after the rise deeper, reverse it, or add a pumping station.' : 'give its points their own depths, reverse it, or add a pumping station.'}`;
+    else if (Math.abs(fall) < 0.05) out[0] += 'Both ends are at the same height: a pipe like this needs a slight fall to flow well.';
+    else if (fall > 0) out[0] += `Flows downhill, falling ${fall.toFixed(1)} m (1 in ${Math.round(L / fall)}).`;
+    else out[0] += `Rises ${(-fall).toFixed(1)} m, little enough to lay it deeper instead.`;
+    if (line.open) out.push('<b style="color:#d9462f">It comes out of the ground on the way</b>: make the points beside that place deeper, or add one there.');
+    return out.join('<br>') + (e.slope || t.gravity ? this.sideView(line, pipeColor(e.type), 4) : '');
+  }
+  /** A pipe or sloped tunnel seen from the side, below the ground above it. */
+  sideView(sl, color = tunnelColor(120), least = 10) {
+    const T = this.doc.terrain, W = 250, H = 96, pad = 14, pts = sl.pts;
+    const ground = pts.map((p) => T.heightAt(p.x, p.y)), hi = Math.max(...ground, ...pts.map((p) => p.z)), lo = Math.min(...pts.map((p) => p.z)), k = (H - pad * 2) / Math.max(hi - lo, least);
+    let s = 0;
+    const at = pts.map((p, i) => { if (i) s += dist(pts[i - 1].x, pts[i - 1].y, p.x, p.y); return s; }), X = (i) => ((at[i] / (s || 1)) * W).toFixed(1), Y = (z) => (pad + (hi - z) * k).toFixed(1);
+    const line = (f) => pts.map((p, i) => `${i ? 'L' : 'M'}${X(i)} ${f(p, i)}`).join(''), tall = k / (W / (s || 1));
+    return `<svg class="sideview" viewBox="0 0 ${W} ${H}" role="img" aria-label="Side view"><path d="${line((p, i) => Y(ground[i]))}L${W} ${H}L0 ${H}Z" fill="#e9dfce"/><path d="${line((p, i) => Y(ground[i]))}" fill="none" stroke="#6f9a58" stroke-width="2"/><path d="${line((p) => Y(p.z))}" fill="none" stroke="${color}" stroke-width="3.5" stroke-linejoin="round"/><text x="2" y="${H - 3}">start</text><text x="${W - 2}" y="${H - 3}" text-anchor="end">end</text></svg><small>Side view${tall > 1.3 ? `, height stretched ${tall.toFixed(tall < 10 ? 1 : 0)}×` : ''}</small>`;
+  }
+  /** "coal (“Main Seam”)" */
+  bodyName(r) { return `${reservoirLabel(r).toLowerCase()}${r.name ? ` (“${escHtml(r.name)}”)` : ''}`; }
+  areaText(r) { const area = reservoirArea(r); return area >= 1e5 ? `${(area / 1e6).toFixed(2)} km²` : `${Math.round(area).toLocaleString('en-US')} m²`; }
+  oreText(r) {
+    const rep = mineReport(this.doc), reach = [...rep.levels, ...rep.slopes].reduce((s, w) => s + (w.ore.get(r) || 0), 0);
+    return `Holds about <b>${formatTonnes(oreTonnes(r))}</b> of ${reservoirLabel(r).toLowerCase()} (${this.areaText(r)} × ${reservoirHeight(r)} m).<br>${reach ? `${Math.round(reach).toLocaleString('en-US')} m of tunnel runs through it.` : 'No tunnel reaches it yet: draw one at a depth between its top and bottom.'}`;
+  }
   reservoirText(r) {
+    if (r.type === 'ore') return this.oreText(r);
     const t = RESERVOIR_TYPES[r.type], n = connectedNodes(this.doc.underground, r).length;
     const wells = t.natural ? this.doc.places.filter((p) => { if (!isWell(p)) return false; const w = wellInfo(this.doc, p); return w.aquifer === r && w.reaches; }).length : 0;
-    const area = reservoirArea(r), A = area >= 1e5 ? `${(area / 1e6).toFixed(2)} km²` : `${Math.round(area).toLocaleString('en-US')} m²`;
+    const A = this.areaText(r);
     return `Holds <b>${formatVolume(reservoirCapacity(r))}</b> of water (${A} × ${reservoirHeight(r)} m${t.natural ? `, ${Math.round(t.fill * 100)}% of it water in the pores of the ground` : ''}).<br>${t.natural ? `${wells || 'No'} well${wells === 1 ? '' : 's'} drawing from it.` : n ? `${n} pipe end${n > 1 ? 's' : ''} joined.` : 'No pipes joined yet.'}`;
+  }
+  /** Edit the selected feature from its panel. Dragging a slider makes one undo step. */
+  liveEdit(sel, k, label, fn) {
+    const before = this.featureSnapshot(), key = `${sel.kind}:${sel.id}:${k}`;
+    fn();
+    const after = this.featureSnapshot(), top = this.history.undoStack[this.history.undoStack.length - 1];
+    const go = (s) => { this.restoreFeatures(s); this.selection = { kind: sel.kind, id: sel.id }; };
+    if (top?.key === key && performance.now() - top.time < 1500 && !this.history.redoStack.length) { top.redo = () => go(after); top.time = performance.now(); }
+    else this.history.push({ label, key, time: performance.now(), undo: () => go(before), redo: () => go(after) });
+    this.markChanged();
+  }
+  renderTunnelPanel(el, sel) {
+    const g = () => this.doc.underground, e = g().edges.get(sel.id), depth = pipeDepth(e);
+    const turn = (label, fn) => { let id = sel.id; this.withFeatureHistory(label, () => { id = fn() || id; }); this.selection = { kind: 'pipe', id }; this.renderSelectionPanel(); };
+    // A new slope drops 1 in 7, as steep as trucks manage. The end that meets a shaft or tunnel keeps its depth
+    const slope = () => turn('Slope mine tunnel', () => {
+      const q = g().edges.get(sel.id), low = Math.min(600, Math.max(depth + 5, Math.round((depth + polylineLength(roadGeometry(g(), q)) / 7) / 5) * 5));
+      const meets = (id) => g().nodeDegree(id) > 1 || this.doc.places.some((p) => isShaft(p) && shaftNodes(g(), p).some((n) => n.id === id));
+      makeSloped(g(), sel.id, !meets(q.a) && meets(q.b) ? [low, depth] : [depth, low]);
+    });
+    const at = sel.handle?.kind === 'pt' ? sel.handle.index : -1;
+    const set = (k, v) => {
+      if (typeof v === 'number' && !Number.isFinite(v)) return;
+      const q = g().edges.get(sel.id);
+      if (!q) return;
+      this.liveEdit(sel, k === 'point' ? `point${at}` : k, 'Edit mine tunnel', () => {
+        const rep = k === 'depth' ? mineReport(this.doc) : null;
+        if (rep) setLevelDepth(rep, levelOf(rep, q.id), v); // joined tunnels are one flat level, so they change together
+        else if (k === 'from' || k === 'to' || k === 'point') {
+          if (!q.slope) makeSloped(g(), q.id, [depth, depth]);
+          q.slope[k === 'from' ? 0 : k === 'to' ? q.slope.length - 1 : at + 1] = v;
+        }
+        else q[k] = v;
+        g().version++;
+      });
+      this.updateLiveInfo(() => this.tunnelText(q));
+    };
+    this.form(el, [
+      { type: 'section', label: e.slope ? 'Sloped mine tunnel' : 'Mine tunnel' },
+      { type: 'text', key: 'name', label: 'Name (optional)', placeholder: 'e.g. East Drift' },
+      ...(at >= 0 ? [{ type: 'range', key: 'point', label: 'Depth of the selected point', min: 0, max: 600, step: 5, unit: ' m', zeroLabel: 'at the surface', done: () => this.renderSelectionPanel() }] : []),
+      ...(e.slope ? [
+        { type: 'range', key: 'from', label: 'Depth at the start', min: 0, max: 600, step: 5, unit: ' m', zeroLabel: 'at the surface' },
+        { type: 'range', key: 'to', label: 'Depth at the end', min: 0, max: 600, step: 5, unit: ' m', zeroLabel: 'at the surface' },
+      ] : [{ type: 'range', key: 'depth', label: 'Depth of this level', min: 10, max: 600, step: 5, unit: ' m' }]),
+      { type: 'range', key: 'width', label: 'Width', min: 0, max: 12, step: 0.5, unit: ' m', zeroLabel: `default (${PIPE_TYPES.mine.width} m)` },
+      { type: 'info', html: `<span id="liveInfo">${this.tunnelText(e)}</span>` },
+      ...(sel.handle?.kind === 'pt' ? [{ type: 'buttons', buttons: [{ label: 'Split here', onClick: () => this.splitAtHandle() }] }] : []),
+      { type: 'buttons', buttons: [e.slope ? { label: 'Make it level', onClick: () => turn('Level mine tunnel', () => makeLevel(g(), sel.id)) } : { label: 'Make it slope', onClick: slope }] },
+      { type: 'info', html: e.slope ? 'Click a round handle to set the depth of that point; double-click the tunnel to add a point. Drag an end onto a shaft or a tunnel to join it there. Arrows on the map point down.' : 'The depth counts from the top of its shaft, and all joined tunnels change together. Click a round handle between the ends to give that point its own depth. Drag the round handles to reshape; drag an end onto a shaft or a tunnel of the same depth to join it.' },
+      { type: 'buttons', buttons: [{ label: 'Delete tunnel', cls: 'danger', onClick: () => this.deleteSelection() }] },
+    ], { ...e, depth, ...(at >= 0 ? { point: e.slope ? e.slope[at + 1] : depth } : {}), ...(e.slope ? { from: e.slope[0], to: e.slope[e.slope.length - 1] } : {}) }, set);
   }
   renderReservoirPanel(el, sel) {
     const find = () => this.doc.reservoirs.find((x) => x.id === sel.id), r = find();
     if (!r) { this.selection = null; this.renderSelectionPanel(); return; }
-    const t = RESERVOIR_TYPES[r.type];
+    const t = RESERVOIR_TYPES[r.type], ore = r.type === 'ore', what = ore ? 'ore deposit' : 'aquifer';
     const set = (k, v) => {
       if (typeof v === 'number' && !Number.isFinite(v)) return;
       const q = find();
       if (!q || q[k] === v) return;
-      const before = this.featureSnapshot(), key = `reservoir:${sel.id}:${k}`;
-      const ends = k === 'r' ? this.joinedNodes('reservoir', q) : [];
-      q[k] = v;
-      if (k === 'r') { q.pts = circlePoints(q.cx, q.cy, v); reattach(this.doc.underground, ends, q); }
-      const after = this.featureSnapshot(), top = this.history.undoStack[this.history.undoStack.length - 1];
-      const go = (s) => { this.restoreFeatures(s); this.selection = { kind: 'reservoir', id: sel.id }; };
-      // Dragging a slider makes one undo step
-      if (top?.key === key && performance.now() - top.time < 1500 && !this.history.redoStack.length) { top.redo = () => go(after); top.time = performance.now(); }
-      else this.history.push({ label: 'Edit reservoir', key, time: performance.now(), undo: () => go(before), redo: () => go(after) });
-      this.markChanged();
+      this.liveEdit(sel, k, t.natural ? `Edit ${what}` : 'Edit reservoir', () => {
+        const ends = k === 'r' ? this.joinedNodes('reservoir', q) : [];
+        q[k] = v;
+        if (k === 'r') { q.pts = circlePoints(q.cx, q.cy, v); reattach(this.doc.underground, ends, q); }
+      });
       if (k === 'type') this.renderSelectionPanel(); else this.updateLiveInfo(() => this.reservoirText(q));
     };
     this.form(el, [
-      { type: 'section', label: t.natural ? 'Aquifer' : 'Underground reservoir' },
-      { type: 'text', key: 'name', label: 'Name (optional)', placeholder: 'e.g. Hilltop Reservoir' },
+      { type: 'section', label: ore ? 'Ore deposit' : t.natural ? 'Aquifer' : 'Underground reservoir' },
+      { type: 'text', key: 'name', label: 'Name (optional)', placeholder: ore ? 'e.g. Main Seam' : t.natural ? 'e.g. Chalk Aquifer' : 'e.g. Hilltop Reservoir' },
+      ...(ore ? [{ type: 'select', key: 'ore', label: 'Ore', options: Object.entries(ORES).map(([k, v]) => [k, v.label]) }] : []),
       ...(t.natural ? [] : [{ type: 'select', key: 'type', label: 'Type', options: Object.entries(RESERVOIR_TYPES).filter(([, v]) => !v.natural).map(([k, v]) => [k, v.label]) }]),
-      { type: 'range', key: 'depth', label: t.natural ? 'Depth to the water table' : 'Depth to the top', min: 0, max: 80, step: 0.5, unit: ' m', zeroLabel: `default (${t.depth} m)` },
-      { type: 'range', key: 'height', label: t.natural ? 'Thickness' : 'Height', min: 0, max: 60, step: 0.5, unit: ' m', zeroLabel: `default (${t.height} m)` },
+      { type: 'range', key: 'depth', label: t.natural && !ore ? 'Depth to the water table' : 'Depth to the top', min: 0, max: ore ? 600 : 80, step: ore ? 5 : 0.5, unit: ' m', zeroLabel: `default (${t.depth} m)` },
+      { type: 'range', key: 'height', label: t.natural ? 'Thickness' : 'Height', min: 0, max: ore ? 200 : 60, step: ore ? 1 : 0.5, unit: ' m', zeroLabel: `default (${t.height} m)` },
       ...(r.shape === 'circle' ? [{ type: 'range', key: 'r', label: 'Radius', min: 2, max: 1000, step: 1, unit: ' m' }] : []),
       { type: 'info', html: `<span id="liveInfo">${this.reservoirText(r)}</span>` },
-      { type: 'info', html: t.natural ? 'Drag it to move it. Paint over it to extend it, or erase to cut it back. Wells go down to it from above.' : (r.shape === 'circle' ? 'Drag it to move it; drag the handle on its edge or use the slider to change the radius.' : 'Drag it to move it. Drag a corner handle to reshape it; double-click an edge to add a corner. Select a handle and press <kbd>Delete</kbd> to remove it.') + ' Joined pipes follow.' },
-      ...(t.natural ? [{ type: 'buttons', buttons: [{ label: 'Paint more', cls: 'primary', onClick: () => this.takeAquiferBrush('add') }, { label: 'Erase part', onClick: () => this.takeAquiferBrush('erase') }] }] : []),
-      { type: 'buttons', buttons: [{ label: t.natural ? 'Delete aquifer' : 'Delete reservoir', cls: 'danger', onClick: () => this.deleteSelection() }] },
+      { type: 'info', html: t.natural ? 'Drag it to move it. Paint over it to extend it, or erase to cut it back.' + (ore ? '' : ' Wells go down to it from above.') : (r.shape === 'circle' ? 'Drag it to move it; drag the handle on its edge or use the slider to change the radius.' : 'Drag it to move it. Drag a corner handle to reshape it; double-click an edge to add a corner. Select a handle and press <kbd>Delete</kbd> to remove it.') + ' Joined pipes follow.' },
+      ...(t.natural ? [{ type: 'buttons', buttons: [{ label: 'Paint more', cls: 'primary', onClick: () => this.takeBrush(r.type, 'add', r.ore) }, { label: 'Erase part', onClick: () => this.takeBrush(r.type, 'erase', r.ore) }] }] : []),
+      { type: 'buttons', buttons: [{ label: t.natural ? `Delete ${what}` : 'Delete reservoir', cls: 'danger', onClick: () => this.deleteSelection() }] },
     ], { ...r }, set);
   }
   pushSetting(key, before, after) {
@@ -534,45 +668,55 @@ class App {
     } else if (sel.kind === 'pipe') {
       const g = this.doc.underground, e = g.edges.get(sel.id);
       if (!e) { this.selection = null; return this.renderSelectionPanel(); }
-      const t = PIPE_TYPES[e.type];
+      if (e.type === 'mine') { this.renderTunnelPanel(el, sel); return; }
+      const t = PIPE_TYPES[e.type], at = sel.handle?.kind === 'pt' ? sel.handle.index : -1, now = () => this.doc.underground.edges.get(sel.id);
       const set = (k, v) => {
         if (typeof v === 'number' && !Number.isFinite(v)) return;
-        const prev = { [k]: e[k] };
-        const apply = () => { e[k] = v; g.version++; this.markChanged(); };
-        apply();
-        this.history.push({ label: 'Edit pipe', undo: () => { Object.assign(e, prev); g.version++; this.markChanged(); }, redo: apply });
-        if (k === 'type') this.renderSelectionPanel();
+        const q = now();
+        if (!q) return;
+        this.liveEdit(sel, k === 'point' ? `point${at}` : k, 'Edit pipe', () => {
+          if (k === 'from' || k === 'to' || k === 'point') {
+            if (!q.slope) slopePipe(this.doc.underground, q, [pipeDepth(q), pipeDepth(q)]);
+            q.slope[k === 'from' ? 0 : k === 'to' ? q.slope.length - 1 : at + 1] = v;
+          } else q[k] = v;
+          this.doc.underground.version++;
+        });
+        if (k === 'type') this.renderSelectionPanel(); else this.updateLiveInfo(() => this.pipeText(q));
       };
+      const oneDepth = () => { this.withFeatureHistory('Use one depth', () => { const q = now(), d = q.slope[0]; delete q.slope; if (d !== PIPE_TYPES[q.type].depth) q.depth = d; }); this.selection = { kind: 'pipe', id: sel.id }; this.renderSelectionPanel(); };
+      const metres = (key, label) => ({ type: 'range', key, label, min: 0.5, max: 30, step: 0.5, unit: ' m' });
       const siblings = Object.entries(PIPE_TYPES).filter(([, v]) => v.layer === t.layer);
-      const pts = g.edgePoints(e), L = polylineLength(roadGeometry(g, e));
-      const T = this.doc.terrain, fall = T.heightAt(pts[0].x, pts[0].y) - T.heightAt(pts[pts.length - 1].x, pts[pts.length - 1].y);
-      const up = uphillPipes(g, T).get(e.id);
-      const flow = !t.gravity ? 'Pressurised: water can flow either way.' : up ? `<b style="color:#d9462f">Runs ${up.toFixed(1)} m uphill against its flow</b>: it needs a pumping station, or reverse it.` : fall >= 0 ? `Flows downhill, falling ${fall.toFixed(1)} m.` : `Rises ${(-fall).toFixed(1)} m, little enough to lay it deeper instead.`;
       this.form(el, [
         { type: 'section', label: `${t.label}${e.auto ? ' · laid under streets' : ''}` },
         { type: 'text', key: 'name', label: 'Name', placeholder: 'Unnamed pipe' },
         ...(siblings.length > 1 ? [{ type: 'seg', key: 'type', label: 'Type', options: siblings.map(([k, v]) => [k, v.label]) }] : []),
-        { type: 'range', key: 'depth', label: 'Depth', min: 0, max: 30, step: 0.5, unit: ' m', zeroLabel: `default (${t.depth} m)` },
+        ...(at >= 0 ? [{ ...metres('point', 'Depth of the selected point'), done: () => this.renderSelectionPanel() }] : []),
+        ...(e.slope ? [metres('from', 'Depth at the start'), metres('to', 'Depth at the end')] : [{ type: 'range', key: 'depth', label: 'Depth', min: 0, max: 30, step: 0.5, unit: ' m', zeroLabel: `default (${t.depth} m)` }]),
         { type: 'range', key: 'width', label: 'Diameter', min: 0, max: 5, step: 0.1, unit: ' m', zeroLabel: `default (${t.width} m)` },
-        { type: 'info', html: `${Math.round(L)} m long. ${flow}` },
-        { type: 'buttons', buttons: [...(t.gravity ? [{ label: 'Reverse flow', onClick: () => this.reversePipe(e.id) }] : []), ...(sel.handle?.kind === 'pt' ? [{ label: 'Split here', onClick: () => this.splitAtHandle() }] : [])] },
-        { type: 'info', html: 'Drag the circular handles to reshape; drag an end onto another pipe of the same network to join them. Double-click the pipe to insert a point.' },
+        { type: 'info', html: `<span id="liveInfo">${this.pipeText(e)}</span>` },
+        { type: 'buttons', buttons: [...(t.gravity ? [{ label: 'Reverse flow', onClick: () => this.reversePipe(e.id) }] : []), ...(sel.handle?.kind === 'pt' ? [{ label: 'Split here', onClick: () => this.splitAtHandle() }] : []), ...(e.slope ? [{ label: 'Use one depth', onClick: oneDepth }] : [])] },
+        { type: 'info', html: 'Click a round handle to give that point its own depth. Drag the handles to reshape; drag an end onto another pipe of the same network to join them. Double-click the pipe to insert a point.' },
         { type: 'buttons', buttons: [{ label: 'Delete pipe', cls: 'danger', onClick: () => this.deleteSelection() }] },
-      ], e, set);
+      ], { ...e, depth: e.depth || 0, ...(at >= 0 ? { point: e.slope ? e.slope[at + 1] : pipeDepth(e) } : {}), ...(e.slope ? { from: e.slope[0], to: e.slope[e.slope.length - 1] } : {}) }, set);
     } else if (sel.kind === 'place') {
       const p = this.doc.places.find((x) => x.id === sel.id);
       if (!p) { this.selection = null; return this.renderSelectionPanel(); }
-      const set = (k, v) => { const prev = p[k]; p[k] = v; this.history.push({ label: 'Edit place', undo: () => { p[k] = prev; this.markChanged(); }, redo: () => { p[k] = v; this.markChanged(); } }); this.markChanged(); if (k === 'category') this.renderSelectionPanel(); if (k === 'depth') this.updateLiveInfo(() => this.wellText(p)); };
+      const set = (k, v) => { const prev = p[k]; p[k] = v; this.history.push({ label: 'Edit place', undo: () => { p[k] = prev; this.markChanged(); }, redo: () => { p[k] = v; this.markChanged(); } }); this.markChanged(); if (k === 'category') this.renderSelectionPanel(); if (k === 'depth') this.updateLiveInfo(() => (isWell(p) ? this.wellText(p) : this.shaftText(p))); };
       this.form(el, [
-        { type: 'section', label: isWell(p) ? 'Well' : 'Place' },
+        { type: 'section', label: isWell(p) ? 'Well' : isShaft(p) ? 'Mineshaft' : 'Place' },
         { type: 'text', key: 'name', label: 'Name', placeholder: 'Place name', autofocus: sel.fresh },
         { type: 'select', key: 'category', label: 'Category', options: PLACE_OPTIONS },
         ...(isWell(p) ? [
           { type: 'range', key: 'depth', label: 'Depth', min: 0, max: 200, step: 1, unit: ' m', zeroLabel: 'down to the water' },
           { type: 'info', html: `<span id="liveInfo">${this.wellText(p)}</span>` },
         ] : []),
-        { type: 'buttons', buttons: [{ label: isWell(p) ? 'Delete well' : 'Delete place', cls: 'danger', onClick: () => this.deleteSelection() }] },
-      ], isWell(p) ? { ...p, depth: p.depth || 0 } : p, set);
+        ...(isShaft(p) ? [
+          { type: 'range', key: 'depth', label: 'Depth', min: 0, max: 600, step: 5, unit: ' m', zeroLabel: 'down to its tunnels' },
+          { type: 'info', html: `<span id="liveInfo">${this.shaftText(p)}</span>` },
+          { type: 'buttons', buttons: [{ label: 'Draw a tunnel', cls: 'primary', onClick: () => { Object.assign(this.ts.underground, { mode: 'mine', mine: 'tunnel' }); prefs.set('ts.underground', this.ts.underground); this.setTool('underground'); } }] },
+        ] : []),
+        { type: 'buttons', buttons: [{ label: isWell(p) ? 'Delete well' : isShaft(p) ? 'Delete mineshaft' : 'Delete place', cls: 'danger', onClick: () => this.deleteSelection() }] },
+      ], isWell(p) || isShaft(p) ? { ...p, depth: p.depth || 0 } : p, set);
     } else if (sel.kind === 'reservoir') {
       this.renderReservoirPanel(el, sel);
     } else if (sel.kind === 'building') {
@@ -704,7 +848,8 @@ class App {
     if (this.tool === 'select') this.selectDouble();
   }
   onKey(e) {
-    const inField = ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+    // A slider keeps the focus after a drag: leave it the keys it uses and let the rest reach the map
+    const field = document.activeElement, inField = ['INPUT', 'SELECT', 'TEXTAREA'].includes(field?.tagName) && !(field.type === 'range' && ['Enter', 'Escape', 'Backspace', '[', ']', '{', '}'].includes(e.key));
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); return; }
     if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); this.redo(); return; }
@@ -717,14 +862,14 @@ class App {
     }
     if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); this.duplicateSelection(); return; }
     if (e.code === 'Space') { if (!this.space) { this.space = true; this.canvas.style.cursor = 'grab'; } e.preventDefault(); return; }
-    if (e.key === 'Escape') { if (['erase', 'aquifer'].includes(this.draft?.kind)) { this.restoreFeatures(this.draft.before); this.invalidateBuildings(); } this.draft = null; this.select(null); this.updateHint(); this.dirty = true; return; }
+    if (e.key === 'Escape') { if (['erase', 'brush'].includes(this.draft?.kind)) { this.restoreFeatures(this.draft.before); this.invalidateBuildings(); } this.draft = null; this.select(null); this.updateHint(); this.dirty = true; return; }
     if (e.key === 'Enter' && this.draft?.kind === 'roadPts') { this.finishRoad(); return; }
     if (e.key === 'Enter' && this.draft?.kind === 'gridDepth') { this.commitGrid(); return; }
     if (e.key === 'Enter' && this.draft?.kind === 'bPoly') { this.finishBuildingPoly(); return; }
     if (e.key === 'Backspace' && this.draft?.kind === 'bPoly') { this.draft.pts.pop(); if (!this.draft.pts.length) { this.draft = null; this.updateHint(); } this.dirty = true; return; }
     if ((e.key === 'Backspace') && this.draft?.kind === 'roadPts') { this.draft.pts.pop(); if (!this.draft.pts.length) this.draft = null; this.dirty = true; return; }
     if (e.key === 'Delete' || e.key === 'Backspace') { this.deleteSelection(); return; }
-    if (e.key === '[' || e.key === ']') { this.adjustBrush(e.key === ']' ? 1 : -1, e.shiftKey); return; }
+    if (['[', ']', '{', '}'].includes(e.key)) { this.adjustBrush(e.key === ']' || e.key === '}' ? 1 : -1, e.shiftKey); return; }
     if (e.key === '+' || e.key === '=') { this.zoomBy(1.4); return; }
     if (e.key === '-') { this.zoomBy(1 / 1.4); return; }
     if (e.key.toLowerCase() === 'f') { this.fit(); return; }
@@ -733,8 +878,13 @@ class App {
   }
   adjustBrush(dir, shift) {
     const ts = this.ts[this.tool];
-    if (!ts || (this.tool === 'underground' && !this.paintingAquifer())) return;
-    if (shift && this.tool === 'terrain') ts.strength = clamp(+(ts.strength * (dir > 0 ? 1.25 : 0.8)).toFixed(1), 0.5, 40);
+    if (!ts) return;
+    const tunnel = this.tool === 'underground' && ts.mode === 'mine' && ts.mine === 'tunnel';
+    const pipe = this.tool === 'underground' && ts.mode === 'pipe';
+    if (this.tool === 'underground' && !tunnel && !pipe && !this.brushKind()) return;
+    if (pipe) ts.depth = clamp(this.nextDepth() + dir * (shift ? 2.5 : 0.5), 0.5, 30);
+    else if (tunnel) ts.tunnelDepth = clamp(ts.tunnelDepth + dir * (shift ? 25 : 5), 0, 600);
+    else if (shift && this.tool === 'terrain') ts.strength = clamp(+(ts.strength * (dir > 0 ? 1.25 : 0.8)).toFixed(1), 0.5, 40);
     else if ('radius' in ts) ts.radius = clamp(Math.round(ts.radius * (dir > 0 ? 1.2 : 1 / 1.2)), 5, 800);
     prefs.set('ts.' + this.tool, ts);
     for (const f of $('toolSettings').querySelectorAll('.field')) if (f._update && f.dataset.key in ts) f._update(ts[f.dataset.key]);
@@ -758,7 +908,7 @@ class App {
   featureSnapshot() { return { roads: this.doc.roads.toJSON(), underground: this.doc.underground.toJSON(), reservoirs: reservoirsToJSON(this.doc.reservoirs), places: JSON.stringify(this.doc.places), labels: JSON.stringify(this.doc.labels), buildings: JSON.stringify(this.doc.buildings) }; }
   restoreFeatures(s) {
     this.doc.roads = RoadGraph.fromJSON(s.roads);
-    if (s.underground) this.doc.underground = RoadGraph.fromJSON(s.underground, PIPE_TYPES);
+    if (s.underground) { this.doc.underground = RoadGraph.fromJSON(s.underground, PIPE_TYPES); this.doc.underground.ground = this.doc.terrain; }
     this.doc.reservoirs = reservoirsFromJSON(s.reservoirs);
     this.doc.places = JSON.parse(s.places); this.doc.labels = JSON.parse(s.labels); this.doc.buildings = JSON.parse(s.buildings || '[]');
     this.selection = null;
@@ -827,7 +977,7 @@ class App {
   hasHandles(sel, b) { return !(sel.kind === 'reservoir' && RESERVOIR_TYPES[b.type].natural); }
   outlineOf(sel) { return this.isOutlineSel(sel) ? this.outlineList(sel.kind).find((x) => x.id === sel.id) : null; }
   /** Ids of the pipe ends joined to a reservoir or a well. */
-  joinedNodes(kind, f) { const g = this.doc.underground; return (kind === 'reservoir' ? connectedNodes(g, f) : isWell(f) ? wellNodes(g, f) : []).map((n) => n.id); }
+  joinedNodes(kind, f) { const g = this.doc.underground; return (kind === 'reservoir' ? connectedNodes(g, f) : isWell(f) ? wellNodes(g, f) : isShaft(f) ? shaftNodes(g, f) : []).map((n) => n.id); }
   moveNodesBy(ids, dx, dy) { const g = this.doc.underground; for (const id of ids || []) { const n = g.nodes.get(id); if (n) g.moveNode(id, n.x + dx, n.y + dy); } }
   isLineSel(sel) { return sel?.kind === 'road' || sel?.kind === 'pipe'; }
   graphOf(sel) { return sel?.kind === 'pipe' ? this.doc.underground : this.doc.roads; }
@@ -841,7 +991,7 @@ class App {
     const p = this.pointer, sel = this.selection;
     if (this.isLineSel(sel)) {
       const g = this.graphOf(sel), e = g.edges.get(sel.id);
-      if (e) for (const h of this.roadHandles(e, g)) { const s = worldToScreen(this.view, h.x, h.y); if (dist2(s.x, s.y, p.sx, p.sy) < 10 * 10) { this.draft = { kind: 'dragHandle', handle: h, before: this.featureSnapshot() }; const had = sel.handle?.kind === 'pt'; sel.handle = h; if ((h.kind === 'pt') !== had) this.renderSelectionPanel(); this.dirty = true; return; } }
+      if (e) for (const h of this.roadHandles(e, g)) { const s = worldToScreen(this.view, h.x, h.y); if (dist2(s.x, s.y, p.sx, p.sy) < 10 * 10) { this.draft = { kind: 'dragHandle', handle: h, before: this.featureSnapshot() }; const had = sel.handle?.kind === 'pt' ? sel.handle.index : -1; sel.handle = h; if ((h.kind === 'pt' ? h.index : -1) !== had) this.renderSelectionPanel(); this.dirty = true; return; } }
       if (sel.handle?.kind === 'pt') { sel.handle = null; this.renderSelectionPanel(); }
       sel.handle = null;
     }
@@ -889,14 +1039,16 @@ class App {
     } else if ((d?.kind === 'dragHandle' || d?.kind === 'dragBuilding' || d?.kind === 'dragCorner' || d?.kind === 'dragRadius') && p.moved) {
       let sel = this.selection;
       if (d.kind === 'dragHandle' && d.handle.kind === 'node' && d.snapTarget) {
-        const edgeIdBefore = sel.id, g = this.graphOf(sel), kind = sel.kind;
+        const edgeIdBefore = sel.id, g = this.graphOf(sel), kind = sel.kind, moved = g.edges.get(sel.id), depth = moved?.slope && setDepthAt(g, d.snapTarget);
+        if (depth !== undefined && depth !== null && moved?.slope) moved.slope[moved.a === d.handle.id ? 0 : moved.slope.length - 1] = depth; // it ends at the depth of the pipe it meets
         const node = g.connectNode(d.handle.id, d.snapTarget);
         if (node) {
           const e = g.edges.get(edgeIdBefore) || g.edgesAt(node.id)[0];
           sel = e ? { kind, id: e.id } : null;
-          this.toast(kind === 'pipe' ? 'Pipes connected' : 'Roads connected');
+          this.toast(kind === 'pipe' ? (e?.type === 'mine' ? 'Tunnels connected' : 'Pipes connected') : 'Roads connected');
         }
       }
+      if (d.kind === 'dragHandle' && d.tankSnap?.depth !== undefined) { const e = this.graphOf(sel).edges.get(sel.id); if (e?.slope) e.slope[e.a === d.handle.id ? 0 : e.slope.length - 1] = d.tankSnap.depth; } // a slope ends at the depth of the tunnel it meets
       if (sel?.kind === 'reservoir' && d.kind !== 'dragBuilding') reattach(this.doc.underground, d.nodes || [], this.outlineOf(sel));
       const after = this.featureSnapshot(), before = d.before, what = sel?.kind === 'reservoir' ? 'reservoir' : 'building';
       this.history.push({ label: d.kind === 'dragHandle' ? (this.selection?.kind === 'pipe' ? (d.snapTarget ? 'Connect pipes' : 'Reshape pipe') : d.snapTarget ? 'Connect roads' : 'Reshape road') : `${d.kind === 'dragBuilding' ? 'Move' : d.kind === 'dragRadius' ? 'Resize' : 'Reshape'} ${what}`, undo: () => this.restoreFeatures(before), redo: () => this.restoreFeatures(after) });
@@ -935,7 +1087,7 @@ class App {
     const pts = this.graphOf(sel).edgePoints(e);
     const c = closestOnPolyline(p.x, p.y, pts);
     if (!c) return;
-    this.withFeatureHistory('Insert point', () => { e.pts.splice(c.seg, 0, { x: c.x, y: c.y }); });
+    this.withFeatureHistory('Insert point', () => { if (e.slope) e.slope.splice(c.seg + 1, 0, this.graphOf(sel).depthAt(e, pts, c)); e.pts.splice(c.seg, 0, { x: c.x, y: c.y }); });
     this.selection = sel; this.renderSelectionPanel();
   }
   deleteSelection() {
@@ -951,7 +1103,7 @@ class App {
     } else if (sel.kind === 'pipe') {
       const e = this.doc.underground.edges.get(sel.id);
       if (!e) return;
-      if (sel.handle?.kind === 'pt') { this.withFeatureHistory('Delete point', () => e.pts.splice(sel.handle.index, 1)); this.selection = { kind: 'pipe', id: sel.id }; this.renderSelectionPanel(); return; }
+      if (sel.handle?.kind === 'pt') { this.withFeatureHistory('Delete point', () => { e.pts.splice(sel.handle.index, 1); e.slope?.splice(sel.handle.index + 1, 1); }); this.selection = { kind: 'pipe', id: sel.id }; this.renderSelectionPanel(); return; }
       this.withFeatureHistory('Delete pipe', () => this.doc.underground.removeEdge(sel.id));
       this.select(null);
     } else if (sel.kind === 'reservoir') {
@@ -1085,30 +1237,31 @@ class App {
     this.withFeatureHistory('Add building', () => this.doc.buildings.push(b));
     this.select({ kind: 'building', id: b.id, fresh: false });
   }
-  // ---------- Tools: aquifer brush ----------
-  /** True while the Underground tool paints aquifers: natural water gets a brush, built tanks get shapes. */
-  paintingAquifer() { const ts = this.ts.underground; return this.tool === 'underground' && ts.mode === 'tank' && !!RESERVOIR_TYPES[ts.tank]?.natural; }
-  takeAquiferBrush(brush) {
-    Object.assign(this.ts.underground, { mode: 'tank', tank: 'aquifer', brush }); prefs.set('ts.underground', this.ts.underground);
+  // ---------- Tools: brush for aquifers and ore ----------
+  /** What the Underground tool paints ('aquifer' or 'ore'), or null: natural areas get a brush, built tanks get shapes. */
+  brushKind() { const ts = this.ts.underground; return this.tool !== 'underground' ? null : ts.mode === 'tank' && RESERVOIR_TYPES[ts.tank]?.natural ? ts.tank : ts.mode === 'mine' && ts.mine === 'ore' ? 'ore' : null; }
+  takeBrush(type, brush, ore) {
+    Object.assign(this.ts.underground, { brush }, type === 'ore' ? { mode: 'mine', mine: 'ore', ore } : { mode: 'tank', tank: type }); prefs.set('ts.underground', this.ts.underground);
     this.setTool('underground');
   }
-  down_aquifer() {
-    const ts = this.ts.underground, p = this.pointer;
-    if (ts.brush !== 'erase') this.showAllIfHidden('aquifer');
+  down_brush() {
+    const ts = this.ts.underground, p = this.pointer, type = this.brushKind();
+    if (ts.brush !== 'erase') this.showAllIfHidden(type);
     this.selection = null; this.renderSelectionPanel();
-    this.draft = { kind: 'aquifer', before: this.featureSnapshot(), stroke: new AquiferStroke(this.doc, { erase: ts.brush === 'erase', props: { name: ts.tankName || '', depth: ts.tankDepth || 0, height: ts.tankHeight || 0 } }) };
+    const props = type === 'ore' ? { type, ore: ts.ore, name: ts.oreName || '', depth: ts.oreDepth || 0, height: ts.oreHeight || 0 } : { type, name: ts.tankName || '', depth: ts.tankDepth || 0, height: ts.tankHeight || 0 };
+    this.draft = { kind: 'brush', what: type === 'ore' ? 'ore deposit' : 'aquifer', before: this.featureSnapshot(), stroke: new BrushStroke(this.doc, { erase: ts.brush === 'erase', types: [type], props }) };
     this.draft.stroke.to(p.x, p.y, ts.radius);
   }
-  move_aquifer() {
+  move_brush() {
     const p = this.pointer, d = this.draft;
-    if (p.down && d?.kind === 'aquifer') d.stroke.to(p.x, p.y, this.ts.underground.radius);
+    if (p.down && d?.kind === 'brush') d.stroke.to(p.x, p.y, this.ts.underground.radius);
   }
-  up_aquifer() {
+  up_brush() {
     const d = this.draft; this.draft = null;
-    if (d?.kind !== 'aquifer') return;
-    if (!d.stroke.changed) { this.restoreFeatures(d.before); if (d.stroke.erase) this.toast('No aquifer here to erase'); return; }
+    if (d?.kind !== 'brush') return;
+    if (!d.stroke.changed) { this.restoreFeatures(d.before); if (d.stroke.erase) this.toast(`No ${d.what} here to erase`); return; }
     const after = this.featureSnapshot(), main = d.stroke.parts[0];
-    this.history.push({ label: d.stroke.erase ? 'Trim aquifer' : 'Paint aquifer', undo: () => this.restoreFeatures(d.before), redo: () => this.restoreFeatures(after) });
+    this.history.push({ label: `${d.stroke.erase ? 'Trim' : 'Paint'} ${d.what}`, undo: () => this.restoreFeatures(d.before), redo: () => this.restoreFeatures(after) });
     this.markChanged();
     this.select(main ? { kind: 'reservoir', id: main.id } : null);
     this.renderMapPanel();
@@ -1131,6 +1284,15 @@ class App {
     this.select({ kind: 'place', id: f.id });
     this.renderMapPanel();
   }
+  sinkShaft() {
+    if (this.pointer.moved) return;
+    const ts = this.ts.underground, p = this.pointer;
+    const f = { id: uid('p'), x: p.x, y: p.y, name: ts.shaftName || '', category: 'mineshaft', ...(ts.shaftDepth ? { depth: ts.shaftDepth } : {}) };
+    this.withFeatureHistory('Add mineshaft', () => this.doc.places.push(f));
+    this.showAllIfHidden('mine');
+    this.select({ kind: 'place', id: f.id });
+    this.renderMapPanel();
+  }
   /** When the Show filter would hide something just drawn, switch it back to All. */
   showAllIfHidden(type) {
     const only = this.ugOnly();
@@ -1143,7 +1305,11 @@ class App {
   // ---------- Tools: road ----------
   /** The line tool in use: the Road tool on the road graph or the Underground tool on the pipe graph. */
   lineCtx() {
-    if (this.tool === 'underground') { const ts = this.ts.underground, g = this.doc.underground; return { ts, g, layer: g.layerOfType(ts.type) }; }
+    if (this.tool === 'underground') {
+      const u = this.ts.underground, g = this.doc.underground;
+      if (u.mode !== 'mine') return { ts: u, g, layer: g.layerOfType(u.type) };
+      return { ts: { type: 'mine', name: u.tunnelName, snap: true, smooth: true, depth: u.tunnelDepth }, g, layer: 'mine~' };
+    }
     const ts = this.ts.road, g = this.doc.roads;
     return { ts, g, layer: g.layerOfType(ts.type) };
   }
@@ -1151,22 +1317,41 @@ class App {
     const { ts, g, layer } = this.lineCtx();
     if (!ts.snap) return { x, y };
     const reach = 12 / this.view.scale + 4;
+    if (ts.type === 'mine') {
+      const shaft = snapToWater(this.doc, 'mine@-1', x, y, reach), to = shaft || snapToTunnel(g, layer, x, y, reach, ts.depth);
+      return to ? { x: to.x, y: to.y, snapped: true, pin: !!(shaft || to.end), depth: to.depth } : { x, y };
+    }
     const near = g.nearest(x, y, reach, null, layer);
     const water = this.tool === 'underground' ? snapToWaterFirst(this.doc, layer, x, y, reach, near) : null;
     if (water) return { x: water.x, y: water.y, snapped: true, pin: true };
-    return near ? { x: near.x, y: near.y, snapped: true } : { x, y };
+    return near ? { x: near.x, y: near.y, snapped: true, depth: this.tool === 'underground' ? setDepthAt(g, near) : undefined } : { x, y };
   }
+  /**
+   * A point of the line being drawn. Each point of a pipe or tunnel has a depth, taken from the pipe or tunnel it is put on.
+   * A tunnel only joins others at its ends: `passing` is the point to use when the line goes on.
+   */
+  linePoint(s) {
+    const p = this.pointer, ts = this.lineCtx().ts, q = { x: s.x, y: s.y, pin: s.pin };
+    if (this.tool !== 'underground') return q;
+    q.depth = s.depth ?? this.nextDepth();
+    if (ts.type === 'mine' && q.depth !== ts.depth) q.passing = { x: p.x, y: p.y, depth: ts.depth };
+    return q;
+  }
+  /** The depth set for the next point of a pipe or tunnel. */
+  nextDepth() { const ts = this.lineCtx().ts; return ts.type === 'mine' ? ts.depth : ts.depth || PIPE_TYPES[ts.type].depth; }
   down_road() {
     const p = this.pointer;
     if (this.draft?.kind === 'roadPts') {
       const s = this.snapPoint(p.x, p.y);
       const last = this.draft.pts[this.draft.pts.length - 1];
       if (dist(s.x, s.y, last.x, last.y) < 2 / this.view.scale) { this.finishRoad(); return; }
-      this.draft.pts.push({ x: s.x, y: s.y, pin: s.pin });
+      const n = this.draft.pts.length;
+      if (n > 1 && last.passing) this.draft.pts[n - 1] = last.passing;
+      this.draft.pts.push(this.linePoint(s));
       return;
     }
     const s = this.snapPoint(p.x, p.y);
-    this.draft = { kind: 'roadStart', pts: [{ x: s.x, y: s.y, pin: s.pin }] };
+    this.draft = { kind: 'roadStart', pts: [this.linePoint(s)] };
   }
   move_road() {
     const p = this.pointer, d = this.draft;
@@ -1182,7 +1367,7 @@ class App {
     if (!d) return;
     if (d.kind === 'roadFree') {
       const s = this.snapPoint(p.x, p.y);
-      d.pts.push({ x: s.x, y: s.y, pin: s.pin });
+      d.pts.push(this.linePoint(s));
       this.commitRoad(d.pts, true);
       this.draft = null; this.updateHint();
     } else if (d.kind === 'roadStart') { d.kind = 'roadPts'; d.hint = 'Click to add points. Double-click or Enter to finish, Backspace removes the last point.'; this.updateHint(); }
@@ -1192,11 +1377,11 @@ class App {
     if (d?.kind === 'roadPts' && d.pts.length >= 2) this.commitRoad(d.pts, false);
     this.draft = null; this.updateHint(); this.dirty = true;
   }
-  /** True while the Underground tool draws pipes (not reservoirs or wells). */
-  drawingPipes() { return this.tool === 'underground' && !['tank', 'well'].includes(this.ts.underground.mode); }
-  down_underground() { if (this.paintingAquifer()) this.down_aquifer(); else if (this.drawingPipes()) this.down_road(); else if (this.ts.underground.mode === 'tank') this.down_building(); }
-  move_underground() { if (this.paintingAquifer()) this.move_aquifer(); else if (this.drawingPipes()) this.move_road(); else if (this.ts.underground.mode === 'tank') this.move_building(); }
-  up_underground() { if (this.paintingAquifer()) this.up_aquifer(); else if (this.drawingPipes()) this.up_road(); else if (this.ts.underground.mode === 'tank') this.up_building(); else this.digWell(); }
+  /** True while the Underground tool draws lines: pipes or mine tunnels. */
+  drawingPipes() { const ts = this.ts.underground; return this.tool === 'underground' && (ts.mode === 'mine' ? ts.mine === 'tunnel' : !['tank', 'well'].includes(ts.mode)); }
+  down_underground() { if (this.brushKind()) this.down_brush(); else if (this.drawingPipes()) this.down_road(); else if (this.ts.underground.mode === 'tank') this.down_building(); }
+  move_underground() { if (this.brushKind()) this.move_brush(); else if (this.drawingPipes()) this.move_road(); else if (this.ts.underground.mode === 'tank') this.move_building(); }
+  up_underground() { if (this.brushKind()) this.up_brush(); else if (this.drawingPipes()) this.up_road(); else if (this.ts.underground.mode === 'tank') this.up_building(); else if (this.ts.underground.mode === 'mine') this.sinkShaft(); else this.digWell(); }
   commitRoad(pts, freehand) {
     const ts = this.lineCtx().ts;
     const tol = freehand ? Math.max(2, 4 / this.view.scale) : 0;
@@ -1207,7 +1392,14 @@ class App {
       points = sm;
     }
     if (this.tool === 'underground') {
-      const made = this.withFeatureHistory('Draw pipe', () => { const g = this.doc.underground; return g.addRoad(points, { type: ts.type, name: ts.name, depth: ts.depth || 0 }, { snap: ts.snap ? 12 / this.view.scale + 4 : 0.5, pinStart: points[0].pin, pinEnd: points[points.length - 1].pin }).filter((e) => g.edges.has(e.id)); });
+      let slope = null, depth = 0;
+      {
+        const ends = [points[0].depth, points[points.length - 1].depth], depths = freehand ? ends : points.map((q) => q.depth);
+        if (depths.every((v) => !v)) { this.toast('That tunnel is all at the surface. Set a depth for at least one point.'); return; }
+        if (!depths.every((v) => v === depths[0])) slope = depths; else if (depths[0] !== PIPE_TYPES[ts.type].depth) depth = depths[0];
+      }
+      const made = this.withFeatureHistory(ts.type === 'mine' ? 'Draw mine tunnel' : 'Draw pipe', () => { const g = this.doc.underground; return g.addRoad(points, { type: ts.type, name: ts.name, depth, slope }, { snap: ts.snap ? 12 / this.view.scale + 4 : 0.5, pinStart: points[0].pin, pinEnd: points[points.length - 1].pin }).filter((e) => g.edges.has(e.id)); });
+      this.showAllIfHidden(ts.type);
       if (made.length) this.select({ kind: 'pipe', id: made[0].id });
       this.renderMapPanel();
       return;
@@ -1334,21 +1526,21 @@ class App {
   }
 
   down_eraser() {
-    const p = this.pointer;
-    this.draft = { kind: 'erase', before: this.featureSnapshot(), changed: false, last: { x: p.x, y: p.y }, trim: new AquiferStroke(this.doc, { erase: true }) };
-    this.eraseAt(p.x, p.y); this.trimAquifers();
+    const p = this.pointer, only = this.ugOnly();
+    this.draft = { kind: 'erase', before: this.featureSnapshot(), changed: false, last: { x: p.x, y: p.y }, trim: new BrushStroke(this.doc, { erase: true, types: ['aquifer', 'ore'].filter((t) => !only || only.has(t)) }) };
+    this.eraseAt(p.x, p.y); this.trimNatural();
   }
   move_eraser() {
     const p = this.pointer, d = this.draft;
     if (!p.down || d?.kind !== 'erase') return;
     this.strokeAlong(d.last, p, Math.max(2, this.ts.eraser.radius * 0.4), (x, y) => this.eraseAt(x, y));
-    this.trimAquifers();
+    this.trimNatural();
     d.last = { x: p.x, y: p.y };
   }
-  /** The eraser cuts aquifers back like a brush, unless the Show filter hides them. */
-  trimAquifers() {
-    const ts = this.ts.eraser, d = this.draft, p = this.pointer, only = this.ugOnly();
-    if (ts.aquifers && this.ugView && (!only || only.has('aquifer')) && d.trim.to(p.x, p.y, ts.radius)) { d.changed = true; this.dirty = true; }
+  /** The eraser cuts aquifers and ore deposits back like a brush, unless the Show filter hides them. */
+  trimNatural() {
+    const ts = this.ts.eraser, d = this.draft, p = this.pointer;
+    if (ts.aquifers && this.ugView && d.trim.to(p.x, p.y, ts.radius)) { d.changed = true; this.dirty = true; }
   }
   eraseAt(x, y) {
     const ts = this.ts.eraser, d = this.draft, r = ts.radius;
@@ -1535,7 +1727,7 @@ class App {
       if (this.isOutlineSel(this.hover)) { const b = this.outlineOf(this.hover); if (b) painter.fillPolys(this.hover.kind === 'reservoir' ? reservoirRings(b) : [b.pts], acc, { alpha: 0.15 }); }
     }
     // brushes
-    if (['paint', 'terrain', 'eraser'].includes(this.tool) || this.paintingAquifer()) {
+    if (['paint', 'terrain', 'eraser'].includes(this.tool) || this.brushKind()) {
       const ts = this.ts[this.tool], erasing = this.tool === 'eraser' || (this.tool === 'underground' && ts.brush === 'erase');
       const r = ts.radius * v.scale;
       const s = worldToScreen(v, p.x, p.y);
@@ -1556,6 +1748,16 @@ class App {
         for (const q of d.pts) painter.circle(q.x, q.y, 3.5, { fill: '#fff', stroke: acc, px: 1.5 });
       }
       if (this.hover?.snap) painter.circle(this.hover.snap.x, this.hover.snap.y, 7, { stroke: acc, px: 2 });
+      if (pipe) {
+        const tag = (q, depth, more = '', color = pipeColor(ts.type)) => painter.text(depthText(depth) + more, q.x, q.y - 17 / v.scale, { size: 11.5, color, halo: '#ffffff', weight: 700 });
+        for (const q of d?.pts || []) if (q.depth !== undefined) tag(q, q.depth);
+        const last = d?.kind === 'roadPts' ? d.pts[d.pts.length - 1] : null, q = this.hover?.snap || { x: p.x, y: p.y }, depth = q.depth ?? this.nextDepth();
+        if (!p.down && (!last || dist(last.x, last.y, q.x, q.y) * v.scale > 40)) {
+          const run = last && dist(last.x, last.y, q.x, q.y), drop = last && Math.abs(depth - last.depth), z = (o, d) => this.doc.terrain.heightAt(o.x, o.y) - d;
+          if (ts.type !== 'mine') { const fall = last && PIPE_TYPES[ts.type].gravity ? z(last, last.depth) - z(q, depth) : 0; tag(q, depth, Math.abs(fall) < 0.1 ? '' : ` · ${fall > 0 ? 'falls' : 'rises'} ${Math.abs(fall).toFixed(1)} m`, fall < -0.1 ? '#d9462f' : undefined); }
+          else tag(q, depth, drop ? ` · 1 in ${(run / drop).toFixed(run / drop < 5 ? 1 : 0)}` : '');
+        }
+      }
     }
     // grid preview
     if (this.tool === 'grid' && d && (d.kind === 'gridEdge' || d.kind === 'gridDepth')) {
@@ -1580,7 +1782,9 @@ class App {
     $('scaleBar').style.width = nice * v.scale + 'px';
     $('scaleText').textContent = nice >= 1000 ? nice / 1000 + ' km' : nice + ' m';
     $('statusInfo').textContent = `${this.doc.roads.edges.size} roads · ${this.buildings.length} buildings · zoom ${v.scale.toFixed(2)} px/m`;
-    const stats = { stRoads: this.doc.roads.edges.size, stBuildings: this.buildings.length + this.doc.buildings.length, stPlaces: this.doc.places.length, stLabels: this.doc.labels.length, stPipes: this.doc.underground.edges.size, stTanks: this.doc.reservoirs.length, stTiles: this.doc.terrain.tiles.size };
+    let tunnels = 0;
+    for (const e of this.doc.underground.edges.values()) if (e.type === 'mine') tunnels++;
+    const stats = { stRoads: this.doc.roads.edges.size, stBuildings: this.buildings.length + this.doc.buildings.length, stPlaces: this.doc.places.length, stLabels: this.doc.labels.length, stPipes: this.doc.underground.edges.size - tunnels, stTunnels: tunnels, stTanks: this.doc.reservoirs.filter((r) => r.type !== 'ore').length, stTiles: this.doc.terrain.tiles.size };
     for (const [id, val] of Object.entries(stats)) { const el = $(id); if (el && el.textContent !== String(val)) el.textContent = val; }
   }
 
@@ -1599,7 +1803,7 @@ class App {
   /** Pipe and reservoir types shown by the underground view's Show filter, or null for all. */
   ugOnly() {
     const show = this.ts.underground.show;
-    return show === 'water' ? new Set(['water', 'aqueduct', 'drinking', 'cistern', 'aquifer']) : show === 'sewer' ? new Set(['sewer']) : show === 'storm' ? new Set(['storm', 'culvert', 'stormtank']) : null;
+    return show === 'water' ? new Set(['water', 'aqueduct', 'drinking', 'cistern', 'aquifer']) : show === 'sewer' ? new Set(['sewer']) : show === 'storm' ? new Set(['storm', 'culvert', 'stormtank']) : show === 'mines' ? new Set(['mine', 'ore']) : null;
   }
   /** Sewer outlet: the sewage plant if the map has one, else the lowest sewer node by the water. */
   sewerOutlet(addPlant) {
@@ -1668,7 +1872,7 @@ class App {
       if (!this.view3d) {
         this._3dLoading = true;
         this.status('Loading 3D view…');
-        try { const { View3D } = await import('./view3d.js?v=2.7.0'); this.view3d = new View3D($('canvasWrap')); }
+        try { const { View3D } = await import('./view3d.js?v=2.8.0'); this.view3d = new View3D($('canvasWrap')); }
         catch (e) { console.error(e); this.toast('The 3D view is not available in this browser: ' + (e.message || e)); return; }
         finally { this._3dLoading = false; }
       }

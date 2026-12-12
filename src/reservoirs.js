@@ -1,26 +1,41 @@
 // Underground reservoirs: drinking water reservoirs, storm tanks, cisterns and aquifers, drawn as outlines.
+// Ore deposits (type 'ore', with ore: 'coal' | 'iron' | ...) are kept with them: painted like aquifers, but mined (mines.js).
 // Wells are places of category 'well' (with an optional depth) that reach down into an aquifer.
 // Reservoirs live in doc.reservoirs: { id, type, pts: [{x,y}], name, depth, height } plus shape: 'circle', cx, cy, r for
 // round ones. An aquifer painted with the brush has painted: true and may have holes: [[{x,y}], ...]. depth is the cover over the top and height the inside height, in metres (0 = the type's default).
-import { uid, polygonArea, pointInPolygon, bbox, chaikin, closestOnPolyline } from './geom.js?v=2.7.0';
-import { waterOutlets, lowestNode } from './underground.js?v=2.7.0';
+import { uid, polygonArea, pointInPolygon, bbox, chaikin, closestOnPolyline } from './geom.js?v=2.8.0';
+import { waterOutlets, lowestNode, pipeDepth } from './underground.js?v=2.8.0';
+import { roadGeometry } from './roads.js?v=2.8.0';
 
 /**
  * layer = the pipe network that can join it, fill = share of the volume that is water. natural = a body of
- * groundwater: soft outline, and only wells reach it, never a pipe directly.
+ * groundwater or ore: soft outline, painted with the brush, and no pipe joins it directly.
  */
 export const RESERVOIR_TYPES = {
   drinking:  { label: 'Drinking water', layer: 'water', depth: 2,  height: 5,  fill: 1,   color: '#1f6fd1', night: '#5aa2ff' },
   stormtank: { label: 'Storm tank',     layer: 'storm', depth: 4,  height: 8,  fill: 1,   color: '#0d9aa5', night: '#3fd0d8' },
   cistern:   { label: 'Cistern',        layer: 'water', depth: 1,  height: 3,  fill: 1,   color: '#7a5ac8', night: '#b79cff' },
   aquifer:   { label: 'Aquifer',        layer: 'water', depth: 15, height: 10, fill: 0.2, color: '#3a86b8', night: '#7cc4ee', natural: true },
+  ore:       { label: 'Ore deposit',    layer: null,    depth: 50, height: 20, fill: 1,   color: '#8a5a2b', night: '#d9a066', natural: true },
+};
+/** The types that hold water, without ore deposits. */
+export const WATER_STORES = Object.fromEntries(Object.entries(RESERVOIR_TYPES).filter(([k]) => k !== 'ore'));
+/** What an ore deposit can hold; density in tonnes per cubic metre. */
+export const ORES = {
+  coal:   { label: 'Coal',       density: 1.4, color: '#4a4a52', night: '#a9a9b8' },
+  iron:   { label: 'Iron ore',   density: 3.5, color: '#a8442c', night: '#ef8468' },
+  copper: { label: 'Copper ore', density: 2.8, color: '#2f8a6a', night: '#62cfa6' },
+  gold:   { label: 'Gold ore',   density: 2.7, color: '#b08a10', night: '#f0cb4a' },
+  salt:   { label: 'Rock salt',  density: 2.2, color: '#b0648c', night: '#eaa3c8' },
 };
 /** How close (metres) a pipe end must be to a reservoir's wall to count as joined to it. */
 const WALL_TOL = 1.5;
 
 export const reservoirDepth = (r) => r.depth || RESERVOIR_TYPES[r.type]?.depth || 2;
 export const reservoirHeight = (r) => r.height || RESERVOIR_TYPES[r.type]?.height || 4;
-export const reservoirColor = (type, style) => (style === 'night' ? RESERVOIR_TYPES[type]?.night : RESERVOIR_TYPES[type]?.color) || '#888';
+export const reservoirColor = (r, style) => { const t = (r.type === 'ore' && ORES[r.ore]) || RESERVOIR_TYPES[r.type]; return (style === 'night' ? t?.night : t?.color) || '#888'; };
+/** What it is, for a reservoir without a name. */
+export const reservoirLabel = (r) => (r.type === 'ore' ? ORES[r.ore]?.label : null) || RESERVOIR_TYPES[r.type].label;
 
 /** Outline as drawn: the corners, rounded off for natural water bodies given by a few corners (not painted ones). */
 export function reservoirShape(r) {
@@ -45,6 +60,15 @@ export function formatVolume(v) {
   const step = v >= 1000 ? 100 : v >= 100 ? 10 : 1;
   return `${(Math.round(v / step) * step).toLocaleString('en-US')} m³`;
 }
+
+/** Rock in an ore deposit, in tonnes. */
+export const oreTonnes = (r) => reservoirCapacity(r) * (ORES[r.ore]?.density || 2.5);
+export function formatTonnes(t) {
+  if (t >= 1e6) return `${(t / 1e6).toFixed(t >= 1e7 ? 0 : 1)} million t`;
+  return `${(t >= 1e4 ? Math.round(t / 1000) * 1000 : Math.round(t / 10) * 10).toLocaleString('en-US')} t`;
+}
+/** How much it holds: water by volume, ore by weight. */
+export const reservoirAmount = (r) => (r.type === 'ore' ? formatTonnes(oreTonnes(r)) : formatVolume(reservoirCapacity(r)));
 
 export function circlePoints(cx, cy, r) {
   const n = Math.max(16, Math.min(72, Math.round(r * 1.5))), pts = [];
@@ -128,6 +152,7 @@ export function reattach(g, ids, r) {
 // ---------- wells ----------
 const DEFAULT_WELL_DEPTH = 30;
 export const isWell = (p) => p?.category === 'well';
+export const isShaft = (p) => p?.category === 'mineshaft';
 /** Height (metres) of a reservoir's flat top; for an aquifer this is the water table. */
 export const topLevel = (T, r) => lowestGround(T, r) - reservoirDepth(r);
 /**
@@ -154,15 +179,36 @@ export function snapToWaterFirst(doc, layer, x, y, reach, near) {
   const to = snapToWater(doc, layer, x, y, reach);
   return to && (!near || to.d2 < near.d2 || (near.x - to.x) ** 2 + (near.y - to.y) ** 2 < 0.25) ? to : null;
 }
-/** Where a pipe end should go: a well within reach (water pipes), else a reservoir's wall, else null. */
+/**
+ * Where a pipe end should go: a well within reach (water pipes), else a reservoir's wall, else null. Mine tunnels go to a
+ * mineshaft, else a level tunnel to the end of a slope at its depth, and a slope to any
+ * level or slope end (giving its `depth`).
+ */
 export function snapToWater(doc, layer, x, y, reach) {
   let best = null;
-  if (layer === 'water') for (const p of doc.places) {
-    if (!isWell(p)) continue;
+  const wanted = layer === 'water' ? isWell : layer.startsWith('mine') ? isShaft : null;
+  if (wanted) for (const p of doc.places) {
+    if (!wanted(p)) continue;
     const d2 = (p.x - x) ** 2 + (p.y - y) ** 2;
     if (d2 <= reach * reach && (!best || d2 < best.d2)) best = { x: p.x, y: p.y, id: p.id, d2 };
   }
-  return best || snapToReservoir(doc.reservoirs, layer, x, y, reach);
+  return best || (layer.startsWith('mine') ? snapToTunnel(doc.underground, layer, x, y, reach) : snapToReservoir(doc.reservoirs, layer, x, y, reach));
+}
+
+/** The tunnel a tunnel end should go to, one at the depth `want` before any other. end: it is the end of a slope. */
+export function snapToTunnel(g, layer, x, y, reach, want = null) {
+  const sloped = layer.startsWith('mine~'), depth = +layer.slice(5), own = layer.slice(5);
+  let best = null;
+  const offer = (px, py, id, d, end) => {
+    const d2 = (px - x) ** 2 + (py - y) ** 2, fits = Math.abs(d - want) < 0.5;
+    if (d2 <= reach * reach && (!best || (fits !== best.fits ? fits : d2 < best.d2))) best = { x: px, y: py, id, d2, depth: d, end, fits };
+  };
+  for (const e of g.edges.values()) {
+    if (e.type !== 'mine' || e.id === own) continue;
+    if (sloped && !e.slope) { const c = closestOnPolyline(x, y, roadGeometry(g, e)); offer(c.x, c.y, e.id, pipeDepth(e), false); }
+    if (e.slope) [e.a, e.b].forEach((id, i) => { const d = e.slope[i ? e.slope.length - 1 : 0], n = g.nodes.get(id); if (sloped || Math.abs(d - depth) < 0.5) offer(n.x, n.y, e.id, d, true); });
+  }
+  return best;
 }
 
 /** Where storm drains should flow: nodes by the water and pipes joined to storm tanks, else the lowest node. */
@@ -183,7 +229,7 @@ const r2 = (v) => +(+v).toFixed(2);
 const ringOut = (ring) => ring.map((p) => [r2(p.x), r2(p.y)]), ringIn = (ring) => ring.map(([x, y]) => ({ x, y }));
 const isRing = (v) => Array.isArray(v) && v.length >= 3 && v.every((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
 export const reservoirsToJSON = (list) => list.map((r) => ({
-  id: r.id, type: r.type, name: r.name || '', pts: ringOut(r.pts),
+  id: r.id, type: r.type, ...(r.type === 'ore' ? { ore: r.ore } : {}), name: r.name || '', pts: ringOut(r.pts),
   ...(r.painted ? { painted: true } : {}), ...(r.holes?.length ? { holes: r.holes.map(ringOut) } : {}),
   ...(r.depth ? { depth: r.depth } : {}), ...(r.height ? { height: r.height } : {}),
   ...(r.shape === 'circle' ? { shape: 'circle', cx: r2(r.cx), cy: r2(r.cy), r: r2(r.r) } : {}),
@@ -192,7 +238,7 @@ export function reservoirsFromJSON(j) {
   if (!Array.isArray(j)) return [];
   const pos = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
   return j.filter((r) => r && RESERVOIR_TYPES[r.type] && isRing(r.pts)).map((r) => ({
-    id: r.id || uid('r'), type: r.type, name: String(r.name || ''), pts: ringIn(r.pts), depth: pos(r.depth), height: pos(r.height),
+    id: r.id || uid('r'), type: r.type, ...(r.type === 'ore' ? { ore: ORES[r.ore] ? r.ore : 'coal' } : {}), name: String(r.name || ''), pts: ringIn(r.pts), depth: pos(r.depth), height: pos(r.height),
     ...(r.painted && RESERVOIR_TYPES[r.type].natural ? { painted: true, ...(Array.isArray(r.holes) && r.holes.some(isRing) ? { holes: r.holes.filter(isRing).map(ringIn) } : {}) } : {}),
     ...(r.shape === 'circle' && pos(r.r) && Number.isFinite(r.cx) && Number.isFinite(r.cy) ? { shape: 'circle', cx: r.cx, cy: r.cy, r: r.r } : {}),
   }));

@@ -1,11 +1,12 @@
 // Geometry for the 3D view, as plain typed arrays (no Three.js here, so it runs under Node tests).
 // World coordinates are metres with y pointing south; the 3D frame is x east, y up, z south,
 // centred on `origin` so the numbers stay small. `hy(h)` maps a terrain height to 3D y.
-import { CELL, MAT } from './terrain.js?v=2.7.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.7.0';
-import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon, polygonArea } from './geom.js?v=2.7.0';
-import { PIPE_TYPES, pipeDepth, offsetLaid } from './underground.js?v=2.7.0';
-import { RESERVOIR_TYPES, reservoirRings, reservoirHeight, reservoirDepth, lowestGround, connectedNodes, isWell, wellInfo } from './reservoirs.js?v=2.7.0';
+import { CELL, MAT } from './terrain.js?v=2.8.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.8.0';
+import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon, polygonArea } from './geom.js?v=2.8.0';
+import { PIPE_TYPES, pipeDepth, endDepth, pipeLine, offsetLaid } from './underground.js?v=2.8.0';
+import { mineReport } from './mines.js?v=2.8.0';
+import { RESERVOIR_TYPES, topLevel, reservoirRings, reservoirHeight, connectedNodes, isWell, wellInfo } from './reservoirs.js?v=2.8.0';
 
 /** 3D view options and their defaults (kept in preferences). */
 export const DEFAULT_3D = { relief: 1.5, hour: 15, shadows: true, trees: true, labels: true, contours: true, detail: 'normal' };
@@ -275,20 +276,22 @@ export function sunVector(hour, northBearingDeg = 0) {
 /**
  * Underground pipes as tubes (indexed, render double-sided) laid `depth` metres below the ground.
  * Thin pipes are drawn at least 0.7 m in radius so they read at map scale. colorOf(type) -> [r,g,b].
+ * floors: Map edge id -> function giving the y of its floor some metres along, for mine tunnels, which do not follow the ground.
  */
-export function pipeArrays(g, T, hy, origin, colorOf, sides = 8) {
+export function pipeArrays(g, T, hy, origin, colorOf, floors = new Map(), sides = 8) {
   const pos = [], col = [], idx = [];
   for (const e of g.edges.values()) {
     if (!PIPE_TYPES[e.type]) continue;
-    const pts = offsetLaid(e, densify(roadGeometry(g, e), 6), 2.4); // laid networks side by side under the street
+    const pts = e.slope && !floors.has(e.id) ? pipeLine(g, T, e).pts : offsetLaid(e, densify(roadGeometry(g, e), 6), 2.4); // laid networks side by side under the street
     if (pts.length < 2) continue;
-    const r = Math.max(0.7, g.width(e) / 2), depth = pipeDepth(e), c = colorOf(e.type);
+    const r = Math.max(0.7, g.width(e) / 2), depth = pipeDepth(e), c = colorOf(e.type), floor = floors.get(e.id);
     const base = pos.length / 3;
-    for (let i = 0; i < pts.length; i++) {
+    for (let i = 0, s = 0; i < pts.length; i++) {
       const p = pts[i], a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
       let tx = b.x - a.x, tz = b.y - a.y;
       const L = Math.hypot(tx, tz) || 1; tx /= L; tz /= L;
-      const cy = hy(T.heightAt(p.x, p.y)) - depth - r;
+      if (i) s += Math.hypot(p.x - a.x, p.y - a.y);
+      const cy = floor ? floor(s) + r : hy(p.z ?? T.heightAt(p.x, p.y) - depth) - r;
       for (let k = 0; k < sides; k++) {
         const ang = (k / sides) * Math.PI * 2, cs = Math.cos(ang), sn = Math.sin(ang);
         pos.push(p.x - origin.x - tz * r * cs, cy + r * sn, p.y - origin.y + tx * r * cs);
@@ -303,20 +306,37 @@ export function pipeArrays(g, T, hy, origin, colorOf, sides = 8) {
   return { positions: new Float32Array(pos), colors: new Float32Array(col), indices: new Uint32Array(idx) };
 }
 
+/** 3D y of the floor of every mine tunnel: Map edge id -> function of the metres along it. Everything underground stretches with the relief. */
+export function tunnelFloors(report, hy) {
+  const out = new Map();
+  for (const lv of report.levels) for (const e of lv.edges) out.set(e.id, () => hy(lv.z));
+  for (const { edge, pts } of report.slopes) {
+    let i = 1, upto = 0;
+    const len = (k) => Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+    out.set(edge.id, (s) => {
+      if (s < upto) { i = 1; upto = 0; }
+      while (i < pts.length - 1 && s > upto + len(i)) upto += len(i++);
+      const t = Math.max(0, Math.min(1, (s - upto) / (len(i) || 1)));
+      return hy(pts[i - 1].z + (pts[i].z - pts[i - 1].z) * t);
+    });
+  }
+  return out;
+}
+
 /** Flat top and floor (3D y) of a reservoir: the top is covered by its depth even under the lowest ground. */
 export function reservoirLevels(r, T, hy) {
-  const top = hy(lowestGround(T, r)) - reservoirDepth(r);
-  return { top, floor: top - reservoirHeight(r) };
+  const z = topLevel(T, r);
+  return { top: hy(z), floor: hy(z - reservoirHeight(r)) };
 }
 
 /**
  * Reservoirs as closed prisms (triangle list, render double-sided) with the edges of their top, floor and corners
- * as line segments. colorOf(type) -> [r,g,b].
+ * as line segments. colorOf(reservoir) -> [r,g,b].
  */
 export function reservoirArrays(list, T, hy, origin, colorOf) {
   const pos = [], col = [], lines = [], lineCol = [];
   for (const r of list) {
-    const rings = reservoirRings(r), { top, floor } = reservoirLevels(r, T, hy), c = colorOf(r.type);
+    const rings = reservoirRings(r), { top, floor } = reservoirLevels(r, T, hy), c = colorOf(r);
     const put = (p, y) => { pos.push(p.x - origin.x, y, p.y - origin.y); col.push(c[0], c[1], c[2]); };
     const line = (p, y0, q, y1) => { lines.push(p.x - origin.x, y0, p.y - origin.y, q.x - origin.x, y1, q.y - origin.y); lineCol.push(...c, ...c); };
     const round = r.shape === 'circle' || RESERVOIR_TYPES[r.type].natural;
@@ -333,27 +353,25 @@ export function reservoirArrays(list, T, hy, origin, colorOf) {
 }
 
 /**
- * Upright shafts: from each pipe joined to a reservoir into that reservoir, and each well from the ground to its
- * bottom. Returns [{ x, y, top, floor, r, type }] in map coordinates and 3D heights; type is a pipe type.
+ * Upright shafts: from each pipe joined to a reservoir into that reservoir, and each well and mineshaft from the ground
+ * to its bottom. Returns [{ x, y, top, floor, r, type }] in map coordinates and 3D heights; type is a pipe type.
  */
-export function shafts(doc, T, hy) {
+export function shafts(doc, T, hy, report = mineReport(doc)) {
   const out = [], g = doc.underground;
   for (const r of doc.reservoirs || []) {
     const lv = reservoirLevels(r, T, hy), layer = RESERVOIR_TYPES[r.type].layer;
     for (const n of connectedNodes(g, r)) {
       const e = g.edgesAt(n.id).find((q) => !q.auto && g.layerOf(q) === layer), rad = Math.max(0.7, g.width(e) / 2);
-      const y = hy(T.heightAt(n.x, n.y)) - pipeDepth(e) - rad, into = Math.min(1.5, (lv.top - lv.floor) / 2);
+      const y = hy(T.heightAt(n.x, n.y) - endDepth(e, e.a === n.id ? 0 : 1)) - rad, into = Math.min(1.5, (lv.top - lv.floor) / 2);
       if (y > lv.top - into) out.push({ x: n.x, y: n.y, top: y, floor: lv.top - into, r: rad, type: e.type });
       else if (y < lv.floor + into) out.push({ x: n.x, y: n.y, top: lv.floor + into, floor: y, r: rad, type: e.type });
     }
   }
   for (const p of doc.places) if (isWell(p)) {
-    const ground = hy(T.heightAt(p.x, p.y)), w = wellInfo(doc, p);
-    // With exaggerated relief the aquifer sits lower than its true depth: keep the well ending inside it
-    const lv = w.reaches ? reservoirLevels(w.aquifer, T, hy) : null;
-    const floor = lv ? Math.max(lv.floor, lv.top - (w.depth - w.waterDepth)) : ground - w.depth;
-    out.push({ x: p.x, y: p.y, top: ground + 1, floor, r: 1, type: 'water', well: true });
+    const h = T.heightAt(p.x, p.y);
+    out.push({ x: p.x, y: p.y, top: hy(h) + 1, floor: hy(h - wellInfo(doc, p).depth), r: 1, type: 'water', well: true });
   }
+  for (const [p, s] of report.shafts) out.push({ x: p.x, y: p.y, top: hy(T.heightAt(p.x, p.y)) + 1, floor: hy(s.z), r: 2.5, type: 'mine', mine: true });
   return out;
 }
 export function shaftArrays(list, origin, colorOf, sides = 10) {

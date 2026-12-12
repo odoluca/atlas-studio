@@ -9,15 +9,16 @@
 // Coordinates are metres: x grows east, y grows SOUTH (as on screen). Heights are metres; sea level starts at 0.
 // The file is written only if every command succeeds. See docs/atlas-format.md.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { newDoc, serialize, deserialize } from '../src/state.js?v=2.7.0';
-import { MAT, MAT_NAMES, CELL, TILE } from '../src/terrain.js?v=2.7.0';
-import { ROAD_TYPES } from '../src/roads.js?v=2.7.0';
-import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes } from '../src/underground.js?v=2.7.0';
-import { RESERVOIR_TYPES, reservoirArea, reservoirCapacity, reservoirDepth, reservoirHeight, circlePoints, connectedNodes, reattach, snapToWaterFirst, stormOutlets, hasWaterSource, isWell, wellInfo, wellNodes } from '../src/reservoirs.js?v=2.7.0';
-import { AquiferStroke } from '../src/aquifer.js?v=2.7.0';
-import { PLACE_CATEGORIES, LABEL_KINDS, STYLES } from '../src/styles.js?v=2.7.0';
-import { generateBuildings, BUILDING_STYLES } from '../src/buildings.js?v=2.7.0';
-import { uid, densify, polylineLength, pointInPolygon, polygonArea, bbox, dist } from '../src/geom.js?v=2.7.0';
+import { newDoc, serialize, deserialize } from '../src/state.js?v=2.8.0';
+import { MAT, MAT_NAMES, CELL, TILE } from '../src/terrain.js?v=2.8.0';
+import { ROAD_TYPES } from '../src/roads.js?v=2.8.0';
+import { PIPE_TYPES, WATER_PIPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, openPipes } from '../src/underground.js?v=2.8.0';
+import { RESERVOIR_TYPES, WATER_STORES, ORES, oreTonnes, isShaft, reservoirArea, reservoirCapacity, reservoirDepth, reservoirHeight, circlePoints, connectedNodes, reattach, snapToWaterFirst, stormOutlets, hasWaterSource, isWell, wellInfo, wellNodes } from '../src/reservoirs.js?v=2.8.0';
+import { BrushStroke } from '../src/brush.js?v=2.8.0';
+import { mineReport, levelOf, slopeOf, mineIssues } from '../src/mines.js?v=2.8.0';
+import { PLACE_CATEGORIES, LABEL_KINDS, STYLES } from '../src/styles.js?v=2.8.0';
+import { generateBuildings, BUILDING_STYLES } from '../src/buildings.js?v=2.8.0';
+import { uid, densify, polylineLength, pointInPolygon, polygonArea, bbox, dist } from '../src/geom.js?v=2.8.0';
 
 class UsageError extends Error {}
 const fail = (msg) => { throw new UsageError(msg); };
@@ -98,19 +99,52 @@ function sewerOutlet(doc, addPlant) {
 /** Depth or height in metres; 0 means the type's default. */
 const metres = (a, k, max) => { const v = num(a, k, 0); if (v < 0 || v > max) fail(`"${k}" must be between 0 and ${max} metres (0 = default)`); return v; };
 const reservoirOut = (doc, r) => ({
-  id: r.id, type: r.type, ...(r.name ? { name: r.name } : {}), area: Math.round(reservoirArea(r)), depth: reservoirDepth(r), height: reservoirHeight(r),
-  capacity: Math.round(reservoirCapacity(r)),
-  ...(RESERVOIR_TYPES[r.type].natural ? { wells: doc.places.filter((p) => isWell(p) && wellInfo(doc, p).reaches && wellInfo(doc, p).aquifer === r).length } : { pipesJoined: connectedNodes(doc.underground, r).length }),
+  id: r.id, type: r.type, ...(r.type === 'ore' ? { ore: r.ore } : {}), ...(r.name ? { name: r.name } : {}), area: Math.round(reservoirArea(r)), depth: reservoirDepth(r), height: reservoirHeight(r),
+  ...(r.type === 'ore' ? { tonnes: Math.round(oreTonnes(r)), tunnelMetres: Math.round([mineReport(doc)].flatMap((m) => [...m.levels, ...m.slopes]).reduce((s, w) => s + (w.ore.get(r) || 0), 0)) } : { capacity: Math.round(reservoirCapacity(r)) }),
+  ...(r.type === 'ore' ? {} : RESERVOIR_TYPES[r.type].natural ? { wells: doc.places.filter((p) => isWell(p) && wellInfo(doc, p).reaches && wellInfo(doc, p).aquifer === r).length } : { pipesJoined: connectedNodes(doc.underground, r).length }),
   bounds: Object.fromEntries(Object.entries(bbox(r.pts)).map(([k, v]) => [k, round(v)])),
 });
 const wellOut = (doc, p) => {
   const w = wellInfo(doc, p);
   return { id: p.id, ...(p.name ? { name: p.name } : {}), x: round(p.x), y: round(p.y), depth: w.depth, reachesWater: w.reaches, ...(w.aquifer ? { aquifer: w.aquifer.id, waterTableDepth: round(w.waterDepth) } : {}), pipesJoined: wellNodes(doc.underground, p).length };
 };
+const shaftOut = (p, s) => ({ id: p.id, ...(p.name ? { name: p.name } : {}), x: round(p.x), y: round(p.y), depth: s.depth, levels: s.levels.map((q) => ({ depth: round(q.depth), reached: q.reached })), ore: s.ore.map((r) => r.id), needsPumps: s.water !== null });
+const runsThrough = (w) => ({ reachable: w.access, ore: [...w.ore].map(([r, L]) => ({ id: r.id, ore: r.ore, metres: Math.round(L) })), metresNeedingPumps: Math.round(w.wetLength) });
+const levelOut = (lv) => ({ depth: lv.depth, edges: lv.edges.map((e) => e.id), metres: Math.round(lv.length), shafts: lv.shafts.map((p) => p.id), ...runsThrough(lv) });
+const slopeOut = (sl) => ({ edge: sl.edge.id, metres: Math.round(sl.length), drop: round(sl.drop), steepest: round(sl.grade, 2), ends: sl.ends.map((q) => ({ depth: q.depth, joins: q.surface ? 'surface' : q.level ? 'level' : q.shaft ? q.shaft.id : q.slope ? q.slope.edge.id : null })), ...runsThrough(sl) });
+/** A brush stroke of the paint commands. */
+function paintNatural(doc, a, types, props) {
+  const r = num(a, 'r'), path = a.pts ? points(a, 'pts', 1) : [{ x: num(a, 'x'), y: num(a, 'y') }];
+  if (r < 5 || r > 2000) fail('"r" must be between 5 and 2000 metres');
+  const stroke = new BrushStroke(doc, { erase: !!a.erase, types, props: { ...props, name: String(a.name || ''), depth: metres(a, 'depth', 1000), height: metres(a, 'height', 500) } });
+  for (const p of path) stroke.to(p.x, p.y, r);
+  return stroke.parts.map((q) => reservoirOut(doc, q));
+}
 function autoBuildings(doc) {
   if (!doc.settings.autoBuildings) return doc.frozenBuildings || [];
   const ra = doc.roads.roundabouts().map(({ node, r, width }) => ({ pts: Array.from({ length: 16 }, (_, i) => ({ x: node.x + Math.cos(i / 16 * 2 * Math.PI) * (r + width / 2 + 2), y: node.y + Math.sin(i / 16 * 2 * Math.PI) * (r + width / 2 + 2) })) }));
   return generateBuildings(doc.roads, doc.terrain, doc.settings, [...doc.buildings, ...ra]);
+}
+
+/** The depths of a line from "depths" (one for each point) or "endDepth", or null when it has one depth. */
+function slopeArg(a, depth, max) {
+  if (a.endDepth === undefined && !a.depths) return null;
+  const slope = a.depths || [depth, num(a, 'endDepth')];
+  if (a.depths && (!Array.isArray(a.depths) || a.depths.length !== a.pts?.length)) fail('"depths" needs one depth for each point in "pts"');
+  if (slope.some((v) => !(v >= 0 && v <= max))) fail(`depths must be between 0 and ${max} metres`);
+  return slope;
+}
+/** Draw a pipe or mine tunnel; ends go to a well, reservoir or mineshaft within reach. */
+function addLine(doc, a, type, depth, slope = null) {
+  const snap = a.snap ?? 12, pts = points(a), g = doc.underground, layer = slope && type === 'mine' ? `${type}~` : g.layerOfType(type, depth);
+  const [pinStart, pinEnd] = [pts[0], pts[pts.length - 1]].map((p) => {
+    const to = snapToWaterFirst(doc, layer, p.x, p.y, snap, g.nearest(p.x, p.y, snap, null, layer));
+    if (to) { p.x = to.x; p.y = to.y; }
+    return !!to;
+  });
+  const edges = g.addRoad(pts, { type, name: a.name || '', ...(slope ? { slope } : depth ? { depth } : {}) }, { snap, pinStart, pinEnd });
+  if (!edges.length) fail(type === 'mine' ? 'tunnel too short' : 'pipe too short');
+  return edges;
 }
 
 // ---------- commands ----------
@@ -122,7 +156,7 @@ const COMMANDS = {
       let lo = Infinity, hi = -Infinity; const mats = new Array(MAT_NAMES.length).fill(0);
       for (const t of T.tiles.values()) for (let i = 0; i < t.h.length; i++) { lo = Math.min(lo, t.h[i]); hi = Math.max(hi, t.h[i]); mats[t.m[i]]++; }
       const tb = T.bounds?.(), rb = doc.roads.bounds?.();
-      const pipes = {}; for (const e of doc.underground.edges.values()) pipes[e.type] = (pipes[e.type] || 0) + 1;
+      const mines = mineReport(doc), pipes = {}; for (const e of doc.underground.edges.values()) if (e.type !== 'mine') pipes[e.type] = (pipes[e.type] || 0) + 1;
       return {
         name: doc.name, style: doc.settings.style, seaLevel: T.seaLevel,
         terrain: T.tiles.size ? { minHeight: round(lo), maxHeight: round(hi), bounds: tb && { minX: tb.minX, minY: tb.minY, maxX: tb.maxX, maxY: tb.maxY }, areaHectares: Object.fromEntries(MAT_NAMES.map((m, i) => [m.toLowerCase(), round(mats[i] * CELL * CELL / 1e4)]).filter(([k, v]) => v && k !== 'land')) } : 'flat and empty (height 0 everywhere)',
@@ -131,9 +165,10 @@ const COMMANDS = {
         roundabouts: doc.roads.roundabouts().map(({ node, r }) => ({ node: node.id, x: round(node.x), y: round(node.y), r })),
         places: doc.places.map((p) => ({ id: p.id, name: p.name, category: p.category, x: round(p.x), y: round(p.y) })),
         labels: doc.labels.map((l) => ({ id: l.id, text: l.text, kind: l.kind, x: round(l.x), y: round(l.y) })),
-        pipes: { count: doc.underground.edges.size, byType: pipes, needPumping: uphillPipes(doc.underground, T).size },
-        reservoirs: doc.reservoirs.map((r) => reservoirOut(doc, r)),
+        pipes: { count: Object.values(pipes).reduce((s, n) => s + n, 0), byType: pipes, needPumping: uphillPipes(doc.underground, T).size },
+        reservoirs: doc.reservoirs.filter((r) => r.type !== 'ore').map((r) => reservoirOut(doc, r)),
         wells: doc.places.filter(isWell).map((p) => wellOut(doc, p)),
+        mines: { shafts: [...mines.shafts].map(([p, s]) => shaftOut(p, s)), levels: mines.levels.map(levelOut), slopes: mines.slopes.map(slopeOut), ore: doc.reservoirs.filter((r) => r.type === 'ore').map((r) => reservoirOut(doc, r)) },
         buildings: { drawn: doc.buildings.length, automatic: autoBuildings(doc).length },
       };
     },
@@ -243,7 +278,7 @@ const COMMANDS = {
     run(doc, a) {
       const ps = pick(doc.places, a, 'place'), s = a.set || fail('give "set" with the changes');
       for (const k of Object.keys(s)) if (!['x', 'y', 'name', 'category', 'depth'].includes(k)) fail(`cannot set "${k}" on a place`);
-      if (s.depth !== undefined) { metres(s, 'depth', 1000); if (ps.some((p) => (s.category || p.category) !== 'well')) fail('only wells have a "depth"'); }
+      if (s.depth !== undefined) { metres(s, 'depth', 1000); if (ps.some((p) => !['well', 'mineshaft'].includes(s.category || p.category))) fail('only wells and mineshafts have a "depth"'); }
       if (s.category) oneOf(s.category, PLACE_CATEGORIES, 'place category');
       for (const p of ps) Object.assign(p, s);
       return { changed: ps.map((p) => p.id) };
@@ -281,29 +316,22 @@ const COMMANDS = {
   },
   'remove-building': { help: 'Remove drawn buildings by {"id"} or {"name"}.', run(doc, a) { const bs = pick(doc.buildings, a, 'building'); doc.buildings = doc.buildings.filter((b) => !bs.includes(b)); return { removed: bs.map((b) => b.id) }; } },
   'add-pipe': {
-    help: `An underground pipe through points. {"pts":[[x,y],...],"type":"sewer","name":"","depth":3}. Types: ${Object.entries(PIPE_TYPES).map(([k, t]) => `${k} (${t.depth} m deep${t.gravity ? ', flows downhill from first point to last' : ''})`).join(', ')}. Ends join pipes of the same network within 12 m, or a well (water pipes) or the wall of a reservoir of that network when that is closer.`,
+    help: `An underground pipe through points. {"pts":[[x,y],...],"type":"sewer","name":"","depth":3}. With one depth it follows the ground. Give "depths" (one for each point) or "endDepth" and it runs straight from point to point, so it can pass under a hill and keep falling; outOfGround lists pipes that then surface. Types: ${Object.entries(WATER_PIPES).map(([k, t]) => `${k} (${t.depth} m deep${t.gravity ? ', flows downhill from first point to last' : ''})`).join(', ')}. Ends join pipes of the same network within 12 m, or a well (water pipes) or the wall of a reservoir of that network when that is closer.`,
     run(doc, a) {
-      const type = oneOf(a.type || 'water', PIPE_TYPES, 'pipe type');
-      const snap = a.snap ?? 12, pts = points(a), g = doc.underground, layer = g.layerOfType(type);
-      const [pinStart, pinEnd] = [pts[0], pts[pts.length - 1]].map((p) => {
-        const to = snapToWaterFirst(doc, layer, p.x, p.y, snap, g.nearest(p.x, p.y, snap, null, layer));
-        if (to) { p.x = to.x; p.y = to.y; }
-        return !!to;
-      });
-      const edges = g.addRoad(pts, { type, name: a.name || '', ...(a.depth ? { depth: num(a, 'depth') } : {}) }, { snap, pinStart, pinEnd });
-      if (!edges.length) fail('pipe too short');
-      return { edges: edges.map((e) => e.id), needPumping: [...uphillPipes(doc.underground, doc.terrain).keys()].filter((id) => edges.some((e) => e.id === id)) };
+      const type = oneOf(a.type || 'water', WATER_PIPES, 'pipe type');
+      const slope = slopeArg(a, num(a, 'depth', 0) || WATER_PIPES[type].depth, 100), edges = addLine(doc, a, type, a.depth ? num(a, 'depth') : 0, slope);
+      return { edges: edges.map((e) => e.id), needPumping: [...uphillPipes(doc.underground, doc.terrain).keys()].filter((id) => edges.some((e) => e.id === id)), outOfGround: openPipes(doc.underground, doc.terrain).filter((id) => edges.some((e) => e.id === id)) };
     },
   },
-  'remove-pipe': { help: 'Remove pipes by {"id"} or {"name"}, or every laid pipe with {"laid":true}.', run(doc, a) {
+  'remove-pipe': { help: 'Remove pipes (and mine tunnels) by {"id"} or {"name"}, or every laid pipe with {"laid":true}.', run(doc, a) {
     const es = a.laid ? [...doc.underground.edges.values()].filter((e) => e.auto) : pick([...doc.underground.edges.values()], a, 'pipe');
     for (const e of es) doc.underground.removeEdge(e.id, false);
     return { removed: es.length };
   } },
   'add-reservoir': {
-    help: `An underground reservoir. An outline {"pts":[[x,y],...]}, a rectangle {"x":0,"y":0,"w":40,"d":25,"angle":0} centred on x,y, or a circle {"x":0,"y":0,"r":20}; plus "type", "name", "depth" (m to its top) and "height" (m inside). Types: ${Object.entries(RESERVOIR_TYPES).map(([k, t]) => `${k} (${t.depth} m deep, ${t.height} m high, ${t.natural ? 'reached by wells only' : `joins ${t.layer} pipes`})`).join(', ')}. The top of an aquifer is the water table; wells draw from it.`,
+    help: `An underground reservoir. An outline {"pts":[[x,y],...]}, a rectangle {"x":0,"y":0,"w":40,"d":25,"angle":0} centred on x,y, or a circle {"x":0,"y":0,"r":20}; plus "type", "name", "depth" (m to its top) and "height" (m inside). Types: ${Object.entries(WATER_STORES).map(([k, t]) => `${k} (${t.depth} m deep, ${t.height} m high, ${t.natural ? 'reached by wells only' : `joins ${t.layer} pipes`})`).join(', ')}. The top of an aquifer is the water table; wells draw from it.`,
     run(doc, a) {
-      const type = oneOf(a.type || 'drinking', RESERVOIR_TYPES, 'reservoir type');
+      const type = oneOf(a.type || 'drinking', WATER_STORES, 'reservoir type');
       let pts, circle = {};
       if (a.pts) pts = points(a, 'pts', 3);
       else if (a.r !== undefined) {
@@ -319,12 +347,14 @@ const COMMANDS = {
     },
   },
   'edit-reservoir': {
-    help: 'Change reservoirs by {"id"} or {"name"}: {"name":"Hilltop","set":{"name":"","type":"cistern","depth":3,"height":6,"r":25}}. "r" resizes a round one; joined pipes follow.',
+    help: 'Change reservoirs and ore deposits by {"id"} or {"name"}: {"name":"Hilltop","set":{"name":"","type":"cistern","depth":3,"height":6,"r":25}}. "r" resizes a round one; joined pipes follow. An ore deposit also takes "ore".',
     run(doc, a) {
       const rs = pick(doc.reservoirs, a, 'reservoir'), s = a.set || fail('give "set" with the changes');
-      for (const k of Object.keys(s)) if (!['name', 'type', 'depth', 'height', 'r'].includes(k)) fail(`cannot set "${k}" on a reservoir`);
+      for (const k of Object.keys(s)) if (!['name', 'type', 'depth', 'height', 'r', 'ore'].includes(k)) fail(`cannot set "${k}" on a reservoir`);
       if (s.type !== undefined && rs.some((r) => !!RESERVOIR_TYPES[r.type].natural !== !!RESERVOIR_TYPES[oneOf(s.type, RESERVOIR_TYPES, 'reservoir type')].natural)) fail('an aquifer is natural and the other types are built: remove it and add a new one instead of changing the type');
-      for (const k of ['depth', 'height']) if (s[k] !== undefined) metres(s, k, 500);
+      if (s.type !== undefined && s.type !== rs[0].type && rs.some((r) => RESERVOIR_TYPES[r.type].natural)) fail('the type of an aquifer or ore deposit cannot be changed');
+      if (s.ore !== undefined) { oneOf(s.ore, ORES, 'ore'); if (rs.some((r) => r.type !== 'ore')) fail('only an ore deposit has an "ore"'); }
+      for (const k of ['depth', 'height']) if (s[k] !== undefined) metres(s, k, 1000);
       if (s.r !== undefined && (num(s, 'r') < 2 || s.r > 5000 || rs.some((r) => r.shape !== 'circle'))) fail('"r" must be between 2 and 5000 metres, on a round reservoir');
       for (const r of rs) {
         const ends = connectedNodes(doc.underground, r).map((n) => n.id);
@@ -334,17 +364,38 @@ const COMMANDS = {
       return { changed: rs.map((r) => reservoirOut(doc, r)) };
     },
   },
-  'paint-aquifer': {
-    help: 'Paint an aquifer with a round brush, for a natural edge: along {"pts":[[x,y],...]} or one dab at {"x":0,"y":0}, with the brush radius "r" in metres. A stroke that touches an aquifer extends it (and joins any others it reaches); elsewhere it starts a new one with "name", "depth" and "height". "erase":true cuts aquifers back instead.',
+  'add-mineshaft': {
+    help: 'A mineshaft at {"x":0,"y":0,"name":"","depth":0}. Without "depth" it goes down to the deepest tunnel joined to it (60 m when there is none). Place it before its tunnels. It is a place of category "mineshaft": edit it with edit-place (which also takes "depth") and remove it with remove-place.',
     run(doc, a) {
-      const r = num(a, 'r'), path = a.pts ? points(a, 'pts', 1) : [{ x: num(a, 'x'), y: num(a, 'y') }];
-      if (r < 5 || r > 2000) fail('"r" must be between 5 and 2000 metres');
-      const stroke = new AquiferStroke(doc, { erase: !!a.erase, props: { name: String(a.name || ''), depth: metres(a, 'depth', 500), height: metres(a, 'height', 500) } });
-      for (const p of path) stroke.to(p.x, p.y, r);
-      return { aquifers: stroke.parts.map((q) => reservoirOut(doc, q)) };
+      const depth = metres(a, 'depth', 2000);
+      const p = { id: uid('p'), x: num(a, 'x'), y: num(a, 'y'), name: String(a.name || ''), category: 'mineshaft', ...(depth ? { depth } : {}) };
+      doc.places.push(p);
+      return shaftOut(p, mineReport(doc).shafts.get(p));
     },
   },
-  'remove-reservoir': { help: 'Remove reservoirs by {"id"} or {"name"}.', run(doc, a) { const rs = pick(doc.reservoirs, a, 'reservoir'); doc.reservoirs = doc.reservoirs.filter((r) => !rs.includes(r)); return { removed: rs.map((r) => r.id) }; } },
+  'add-tunnel': {
+    help: `A mine tunnel through points: {"pts":[[x,y],...],"depth":${PIPE_TYPES.mine.depth},"name":""}. "depth" is the level in metres below the top of its shaft; joined tunnels make one flat level. Ends join a mineshaft, or a tunnel of the same depth, within 12 m; tunnels of different depths cross without meeting. Returns the whole level: its ore and the metres that need pumps because they run below a water table. With "endDepth" it slopes evenly from "depth" at the first point to "endDepth" at the last, or give "depths" with one depth for each point: depth 0 opens at the surface, and an end joins a level only at the depth of that level.`,
+    run(doc, a) {
+      const depth = num(a, 'depth', PIPE_TYPES.mine.depth);
+      const slope = slopeArg(a, depth, 2000);
+      if (slope) {
+        const [e] = addLine(doc, a, 'mine', 0, slope);
+        return slopeOut(slopeOf(mineReport(doc), e.id));
+      }
+      if (depth < 5 || depth > 2000) fail('"depth" must be between 5 and 2000 metres');
+      const edges = addLine(doc, a, 'mine', depth);
+      return levelOut(levelOf(mineReport(doc), edges[0].id));
+    },
+  },
+  'paint-ore': {
+    help: `Paint an ore deposit with a round brush: along {"pts":[[x,y],...]} or one dab at {"x":0,"y":0}, with the brush radius "r" and "ore" (${Object.keys(ORES).join(', ')}); plus "name", "depth" (m to its top, ${RESERVOIR_TYPES.ore.depth} by default) and "height" (its thickness, ${RESERVOIR_TYPES.ore.height}). A stroke that touches a deposit of the same ore extends it. "erase":true cuts deposits back instead. Edit and remove them with edit-reservoir and remove-reservoir.`,
+    run(doc, a) { return { deposits: paintNatural(doc, a, ['ore'], { type: 'ore', ore: oneOf(a.ore || 'coal', ORES, 'ore') }) }; },
+  },
+  'paint-aquifer': {
+    help: 'Paint an aquifer with a round brush, for a natural edge: along {"pts":[[x,y],...]} or one dab at {"x":0,"y":0}, with the brush radius "r" in metres. A stroke that touches an aquifer extends it (and joins any others it reaches); elsewhere it starts a new one with "name", "depth" and "height". "erase":true cuts aquifers back instead.',
+    run(doc, a) { return { aquifers: paintNatural(doc, a, ['aquifer'], { type: 'aquifer' }) }; },
+  },
+  'remove-reservoir': { help: 'Remove reservoirs and ore deposits by {"id"} or {"name"}.', run(doc, a) { const rs = pick(doc.reservoirs, a, 'reservoir'); doc.reservoirs = doc.reservoirs.filter((r) => !rs.includes(r)); return { removed: rs.map((r) => r.id) }; } },
   'add-well': {
     help: 'A well at {"x":0,"y":0,"name":"","depth":0}. Without "depth" it goes down into the aquifer below it (30 m when there is none, and then it is dry). It is a place of category "well": edit it with edit-place (which also takes "depth") and remove it with remove-place.',
     run(doc, a) {
@@ -384,7 +435,7 @@ const COMMANDS = {
     },
   },
   check: {
-    help: 'Look for problems: unknown categories or types, places in the sea, roads under water without a bridge, pipes that run uphill, wells that stop short of the water table.',
+    help: 'Look for problems: unknown categories or types, places in the sea, roads under water without a bridge, pipes that run uphill, wells that stop short of the water table, mineshafts that stop short of their tunnels.',
     run(doc) {
       const T = doc.terrain, issues = [];
       for (const p of doc.places) {
@@ -400,11 +451,13 @@ const COMMANDS = {
       }
       const up = uphillPipes(doc.underground, T);
       if (up.size) issues.push(`${up.size} gravity pipe(s) run uphill and would need pumping: ${[...up].slice(0, 10).map(([id, rise]) => `${id} (rises ${round(rise)} m)`).join(', ')}${up.size > 10 ? ', …' : ''}. Try set-flow; if they stay, the ground really climbs there: add a pumping place, or lower the ground along the pipe`);
+      for (const id of openPipes(doc.underground, T)) issues.push(`pipe ${id} comes out of the ground between its points: give it more depth there, or another point`);
       for (const p of doc.places) if (isWell(p)) {
         const w = wellInfo(doc, p);
         if (w.aquifer && !w.reaches) issues.push(`well "${p.name}" (${p.id}) is ${w.depth} m deep but the water table is ${round(w.waterDepth)} m down: deepen it, or set "depth":0 to reach the water`);
         else if (!w.aquifer) issues.push(`well "${p.name}" (${p.id}) has no aquifer below it, so it is dry: add one with add-reservoir "type":"aquifer"`);
       }
+      issues.push(...mineIssues(mineReport(doc)));
       for (const n of doc.roads.nodes.values()) if (n.ra && doc.roads.nodeDegree(n.id) < 3) issues.push(`roundabout ${n.id} has fewer than three roads`);
       return { clean: !issues.length, issues };
     },

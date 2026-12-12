@@ -1,5 +1,5 @@
 // Road network as a planar graph: nodes (junctions/ends) and edges (polylines between nodes).
-import { closestOnSegment, closestOnPolyline, segmentIntersection, dist, dist2, simplify, uid, SpatialHash, bbox, chaikin, polylineLength, pointAlong } from './geom.js?v=2.7.0';
+import { closestOnSegment, closestOnPolyline, segmentIntersection, dist, dist2, simplify, uid, SpatialHash, bbox, chaikin, polylineLength, pointAlong } from './geom.js?v=2.8.0';
 
 export const ROAD_TYPES = {
   path:    { label: 'Path',     width: 3,  rank: 0, zoned: false },
@@ -17,13 +17,17 @@ export function roadGeometry(graph, e) {
 }
 
 /** Copy of an edge's editable properties (everything except geometry). */
-export function edgeProps(e) { return { type: e.type, name: e.name, zoned: e.zoned, width: e.width, bridge: e.bridge, tunnel: !!e.tunnel, bstyle: e.bstyle || '', bdensity: e.bdensity || 0, ...(e.depth ? { depth: e.depth } : {}), ...(e.auto ? { auto: true } : {}) }; }
+export function edgeProps(e) { return { type: e.type, name: e.name, zoned: e.zoned, width: e.width, bridge: e.bridge, tunnel: !!e.tunnel, bstyle: e.bstyle || '', bdensity: e.bdensity || 0, ...(e.depth ? { depth: e.depth } : {}), ...(e.slope ? { slope: [...e.slope] } : {}), ...(e.auto ? { auto: true } : {}) }; }
 
 export const isWaterType = (type) => !!ROAD_TYPES[type]?.water;
 
 /**
  * A network of polylines joined at nodes. Used for roads (ROAD_TYPES) and for underground pipes, which pass
  * their own type table. A type's `layer` keeps networks apart: edges only join edges of the same layer.
+ * Types with `levels` are a layer of their own at each depth (mine tunnels).
+ * An edge may have a `slope`: the depth at each of its points, from a to b. Of a type with `levels` it is a layer by itself
+ * and joins nothing: what it meets is worked out from its ends (mines.js). Other types run straight between their points,
+ * which needs `ground` (the terrain) to keep the line when it is cut.
  * Types with `gravity` carry flow from a to b, and merging keeps that direction.
  */
 export class RoadGraph {
@@ -37,6 +41,7 @@ export class RoadGraph {
   _newEdge(a, b, pts, props) {
     const e = { id: uid('e'), a, b, pts, type: props.type || 'street', name: props.name || '', zoned: props.zoned ?? !!this.types[props.type || 'street']?.zoned, width: props.width || 0, bridge: !!props.bridge, tunnel: !!props.tunnel, bstyle: props.bstyle || '', bdensity: props.bdensity || 0 };
     if (props.depth) e.depth = props.depth;
+    if (props.slope) e.slope = [...props.slope];
     if (props.auto) e.auto = true;
     this.edges.set(e.id, e);
     return e;
@@ -44,8 +49,10 @@ export class RoadGraph {
 
   /** Find nearest node or edge within maxDist. */
   /** Layer of an edge: 'water' for channels, 'road' otherwise. */
-  layerOfType(type) { const t = this.types[type]; return t?.layer || (t?.water ? 'water' : 'road'); }
-  layerOf(e) { return this.layerOfType(e.type); }
+  /** Depth of an edge at a point of its line; pts are its points. */
+  depthAt(e, pts, p) { return e.slope ? slopeAt(e, pts, p, this.types[e.type]?.levels ? null : this.ground) : e.depth || this.types[e.type]?.depth || 0; }
+  layerOfType(type, depth = 0) { const t = this.types[type], l = t?.layer || (t?.water ? 'water' : 'road'); return t?.levels ? `${l}@${depth || t.depth}` : l; }
+  layerOf(e) { return e.slope && this.types[e.type]?.levels ? `${e.type}~${e.id}` : this.layerOfType(e.type, e.depth); }
   nodeLayer(nid) {
     const es = this.edgesAt(nid);
     if (!es.length) return 'road';
@@ -78,10 +85,11 @@ export class RoadGraph {
     const e = this.edges.get(edgeId);
     const n = this.addNode(x, y);
     const pts1 = e.pts.slice(0, seg), pts2 = e.pts.slice(seg);
-    const props = edgeProps(e);
+    const props = edgeProps(e), here = e.slope && this.depthAt(e, this.edgePoints(e), n);
+    const half1 = e.slope ? { slope: [...e.slope.slice(0, seg + 1), here] } : {}, half2 = e.slope ? { slope: [here, ...e.slope.slice(seg + 1)] } : {};
     this.edges.delete(e.id);
-    this._newEdge(e.a, n.id, pts1, props);
-    this._newEdge(n.id, e.b, pts2, props);
+    this._newEdge(e.a, n.id, pts1, { ...props, ...half1 });
+    this._newEdge(n.id, e.b, pts2, { ...props, ...half2 });
     this.version++;
     return n;
   }
@@ -93,7 +101,7 @@ export class RoadGraph {
     const p = e.pts[index];
     const n = this.splitEdge(edgeId, index, p.x, p.y);
     // splitEdge keeps the point in the second half; drop that duplicate
-    for (const o of this.edges.values()) if (o.a === n.id && o.pts.length && dist2(o.pts[0].x, o.pts[0].y, p.x, p.y) < 1e-6) { o.pts.shift(); break; }
+    for (const o of this.edges.values()) if (o.a === n.id && o.pts.length && dist2(o.pts[0].x, o.pts[0].y, p.x, p.y) < 1e-6) { o.pts.shift(); o.slope?.splice(1, 1); break; }
     return n;
   }
 
@@ -113,15 +121,18 @@ export class RoadGraph {
   addRoad(points, props = {}, opts = {}) {
     const snap = opts.snap ?? 12, snapA = opts.pinStart ? 0.5 : snap, snapB = opts.pinEnd ? 0.5 : snap;
     let pts = points.map((p) => ({ x: p.x, y: p.y }));
-    if (opts.simplify) pts = simplify(pts, opts.simplify);
+    const slope = props.slope && evenSlope(pts, props.slope);
+    if (opts.simplify && !slope) pts = simplify(pts, opts.simplify);
     // Remove near-duplicate consecutive points
-    pts = pts.filter((p, i) => i === 0 || dist(p.x, p.y, pts[i - 1].x, pts[i - 1].y) > 0.5);
+    const kept = pts.map((p, i) => i === 0 || dist(p.x, p.y, pts[i - 1].x, pts[i - 1].y) > 0.5);
+    pts = pts.filter((p, i) => kept[i]);
+    if (slope) props = { ...props, slope: slope.filter((d, i) => kept[i]) };
     if (pts.length < 2) return [];
 
-    const layer = this.layerOfType(props.type);
+    const layer = props.slope && this.types[props.type]?.levels ? `${props.type}~` : this.layerOfType(props.type, props.depth);
     const start = this._attach(pts[0].x, pts[0].y, snapA, layer);
     pts[0] = { x: start.x, y: start.y };
-    const endNear = this.nearest(pts[pts.length - 1].x, pts[pts.length - 1].y, snapB);
+    const endNear = this.nearest(pts[pts.length - 1].x, pts[pts.length - 1].y, snapB, null, layer);
     let end;
     if (endNear && endNear.kind === 'node' && endNear.id === start.id && pts.length < 3) return [];
     end = this._attach(pts[pts.length - 1].x, pts[pts.length - 1].y, snapB, layer);
@@ -162,7 +173,7 @@ export class RoadGraph {
       // Split sequentially: after each split, locate the point again on the current graph.
       for (const c of list) {
         if (c.node) continue;
-        const near = this.nearest(c.x, c.y, 1.5);
+        const near = this.nearest(c.x, c.y, 1.5, null, layer);
         if (!near) continue;
         if (near.kind === 'node') { c.node = this.nodes.get(near.id); continue; }
         c.node = this.splitEdge(near.id, near.seg, near.x, near.y);
@@ -171,17 +182,18 @@ export class RoadGraph {
     // Build chain: start, crossings sorted along the line, end
     const sorted = crossings.filter((c) => c.node).sort((p, q) => (p.seg - q.seg) || (p.t - q.t));
     const created = [];
-    let curNode = start, curPts = [];
+    let curNode = start, curPts = [], curSlope = props.slope?.slice(0, 1);
+    const line = pts.slice(), part = (d) => (curSlope ? { ...props, slope: [...curSlope, d] } : props);
     let ci = 0;
     for (let i = 0; i < pts.length - 1; i++) {
       // crossings on this segment
       while (ci < sorted.length && sorted[ci].seg === i) {
         const c = sorted[ci++];
-        if (c.node.id !== curNode.id) { created.push(this._newEdge(curNode.id, c.node.id, curPts, props)); curNode = c.node; curPts = []; }
+        if (c.node.id !== curNode.id) { const d = curSlope && this.depthAt(props, line, c.node); created.push(this._newEdge(curNode.id, c.node.id, curPts, part(d))); curNode = c.node; curPts = []; curSlope &&= [d]; }
       }
-      if (i + 1 < pts.length - 1) curPts.push({ x: pts[i + 1].x, y: pts[i + 1].y });
+      if (i + 1 < pts.length - 1) { curPts.push({ x: pts[i + 1].x, y: pts[i + 1].y }); curSlope?.push(props.slope[i + 1]); }
     }
-    if (curNode.id !== end.id || curPts.length) created.push(this._newEdge(curNode.id, end.id, curPts, props));
+    if (curNode.id !== end.id || curPts.length) created.push(this._newEdge(curNode.id, end.id, curPts, part(props.slope?.[props.slope.length - 1])));
     // Fuse with a road that this one continues in a straight line
     const ids = new Set(created.map((e) => e.id));
     for (const nid of [start.id, end.id]) { const merged = this.healNode(nid); if (merged) { ids.add(merged.id); } }
@@ -361,7 +373,7 @@ export class RoadGraph {
     if (es.length !== 2 || this.nodes.get(nid).ra) return null;
     let [e1, e2] = es;
     if (e1.type !== e2.type || e1.zoned !== e2.zoned || e1.width !== e2.width || e1.bridge !== e2.bridge || !!e1.tunnel !== !!e2.tunnel) return null;
-    if ((e1.depth || 0) !== (e2.depth || 0) || !!e1.auto !== !!e2.auto) return null;
+    if ((e1.depth || 0) !== (e2.depth || 0) || !!e1.auto !== !!e2.auto || !!e1.slope !== !!e2.slope || (e1.slope && this.types[e1.type]?.levels)) return null;
     if (this.types[e1.type]?.gravity) {
       // Only merge a pipe flowing in with one flowing out, and keep the upstream end first
       const in1 = e1.b === nid, in2 = e2.b === nid;
@@ -375,9 +387,11 @@ export class RoadGraph {
     if (e2.a !== nid) p2.reverse();
     const a = e1.b === nid ? e1.a : e1.b, b = e2.a === nid ? e2.b : e2.a;
     if (a === b) return null;
+    const s1 = e1.slope && (e1.b === nid ? e1.slope : [...e1.slope].reverse()), s2 = e2.slope && (e2.a === nid ? e2.slope : [...e2.slope].reverse());
+    if (s1 && Math.abs(s1[s1.length - 1] - s2[0]) > 0.05) return null; // a drop between two pipes
     const pts = p1.slice(1, -1).concat([{ x: this.nodes.get(nid).x, y: this.nodes.get(nid).y }], p2.slice(1, -1));
     this.edges.delete(e1.id); this.edges.delete(e2.id); this.nodes.delete(nid);
-    const merged = this._newEdge(a, b, pts, { ...edgeProps(e1), name: e1.name || e2.name });
+    const merged = this._newEdge(a, b, pts, { ...edgeProps(e1), name: e1.name || e2.name, ...(s1 ? { slope: [...s1, ...s2.slice(1)] } : {}) });
     this.version++;
     return merged;
   }
@@ -414,9 +428,10 @@ export class RoadGraph {
       this.edges.delete(e.id);
       for (const piece of pieces) {
         if (piece.length < 2) continue;
+        const part = e.slope ? { slope: piece.map((p) => this.depthAt(e, pts, p)) } : {};
         if (dist(piece[0].x, piece[0].y, piece[piece.length - 1].x, piece[piece.length - 1].y) < 1) continue;
         const a = this._nodeAt(piece[0], e), b = this._nodeAt(piece[piece.length - 1], e);
-        this._newEdge(a.id, b.id, piece.slice(1, -1), props);
+        this._newEdge(a.id, b.id, piece.slice(1, -1), { ...props, ...part });
       }
       for (const nid of [e.a, e.b]) if (this.nodes.has(nid) && this.nodeDegree(nid) === 0) this.nodes.delete(nid);
       touched.add(e.a); touched.add(e.b);
@@ -459,10 +474,23 @@ export class RoadGraph {
   static fromJSON(j, types = ROAD_TYPES) {
     const g = new RoadGraph(types);
     for (const [id, x, y, ra] of j?.nodes || []) g.nodes.set(id, ra > 0 ? { id, x, y, ra } : { id, x, y });
-    for (const e of j?.edges || []) g.edges.set(e.id, { id: e.id, a: e.a, b: e.b, pts: (e.pts || []).map(([x, y]) => ({ x, y })), type: e.type || 'street', name: e.name || '', zoned: !!e.zoned, width: e.width || 0, bridge: !!e.bridge, tunnel: !!e.tunnel, bstyle: e.bstyle || '', bdensity: e.bdensity || 0, ...(e.depth ? { depth: e.depth } : {}), ...(e.auto ? { auto: true } : {}) });
+    for (const e of j?.edges || []) g.edges.set(e.id, { id: e.id, a: e.a, b: e.b, pts: (e.pts || []).map(([x, y]) => ({ x, y })), type: e.type || 'street', name: e.name || '', zoned: !!e.zoned, width: e.width || 0, bridge: !!e.bridge, tunnel: !!e.tunnel, bstyle: e.bstyle || '', bdensity: e.bdensity || 0, ...(e.depth ? { depth: e.depth } : {}), ...(Array.isArray(e.slope) && e.slope.length >= 2 && e.slope.every((v) => v >= 0) ? { slope: [...e.slope] } : {}), ...(e.auto ? { auto: true } : {}) });
+    for (const e of g.edges.values()) if (e.slope && g.nodes.has(e.a) && g.nodes.has(e.b)) e.slope = evenSlope(g.edgePoints(e), e.slope);
     return g;
   }
-  clone() { return RoadGraph.fromJSON(this.toJSON(), this.types); }
+  clone() { const g = RoadGraph.fromJSON(this.toJSON(), this.types); g.ground = this.ground; return g; }
+}
+
+/** Depth of a sloped edge at a point on its line pts. With `ground` the edge is straight from point to point under it. */
+function slopeAt(e, pts, p, ground) {
+  const c = closestOnPolyline(p.x, p.y, pts), h = (q) => (ground ? ground.heightAt(q.x, q.y) : 0), a = h(pts[c.seg]) - e.slope[c.seg], b = h(pts[c.seg + 1]) - e.slope[c.seg + 1];
+  return +Math.max(0, h(p) - (a + (b - a) * c.t)).toFixed(2);
+}
+/** A depth for every point: as given, or falling evenly from the first depth to the last when the numbers do not match. */
+export function evenSlope(pts, slope) {
+  if (slope.length === pts.length) return [...slope];
+  const from = slope[0], to = slope[slope.length - 1], L = polylineLength(pts) || 1;
+  return pts.map((p, i) => +(from + (to - from) * polylineLength(pts.slice(0, i + 1)) / L).toFixed(2));
 }
 
 /** Parameters t in (0,1) where segment ab crosses circle boundary, sorted. */

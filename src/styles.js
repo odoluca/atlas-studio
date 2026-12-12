@@ -119,6 +119,7 @@ export const PLACE_CATEGORIES = {
   power:       { label: 'Power plant',     glyph: '⚡', color: '#b58a1a', group: 'Industry & work' },
   farm:        { label: 'Farm',            glyph: '🌾', color: '#8a8a2a', group: 'Industry & work' },
   mine:        { label: 'Mine / quarry',   glyph: '⛏',  color: '#7a5a3a', group: 'Industry & work' },
+  mineshaft:   { label: 'Mineshaft',       glyph: '▼',  color: '#6b4423', group: 'Industry & work' },
   construction:{ label: 'Construction',    glyph: '🚧', color: '#d08a1a', group: 'Industry & work' },
   office:      { label: 'Office',          glyph: '🏢', color: '#4f6a8a', group: 'Industry & work' },
   // Landmarks & nature

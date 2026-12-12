@@ -1,9 +1,10 @@
 // Georeferenced exports: GeoJSON, OpenStreetMap XML, and an ESRI ASCII grid of the terrain.
-import { CELL, MAT, maskOutlines, isolines, cellRanges, TILE, TILE_M } from './terrain.js?v=2.7.0';
-import { roadGeometry } from './roads.js?v=2.7.0';
-import { pipeDepth } from './underground.js?v=2.7.0';
-import { reservoirRings, reservoirDepth, reservoirHeight, reservoirCapacity, isWell, wellInfo } from './reservoirs.js?v=2.7.0';
-import { chaikin, pointInPolygon, polygonArea, bbox } from './geom.js?v=2.7.0';
+import { CELL, MAT, maskOutlines, isolines, cellRanges, TILE, TILE_M } from './terrain.js?v=2.8.0';
+import { roadGeometry } from './roads.js?v=2.8.0';
+import { pipeDepth } from './underground.js?v=2.8.0';
+import { mineReport } from './mines.js?v=2.8.0';
+import { isShaft, oreTonnes, reservoirRings, reservoirDepth, reservoirHeight, reservoirCapacity, isWell, wellInfo } from './reservoirs.js?v=2.8.0';
+import { chaikin, pointInPolygon, polygonArea, bbox } from './geom.js?v=2.8.0';
 
 const M_PER_DEG = 111320;
 
@@ -36,17 +37,19 @@ const PIPE_TAGS = {
   storm: { man_made: 'pipeline', substance: 'rainwater', location: 'underground' },
   culvert: { waterway: 'stream', tunnel: 'culvert', layer: '-1' },
   aqueduct: { man_made: 'pipeline', substance: 'water', location: 'underground', usage: 'transmission' },
+  mine: { man_made: 'tunnel', tunnel: 'mine', location: 'underground' },
 };
-const pipeTags = (g, e) => ({ ...PIPE_TAGS[e.type], name: e.name || undefined, diameter: Math.round(g.width(e) * 1000), depth: pipeDepth(e) });
+const pipeTags = (g, e) => ({ ...PIPE_TAGS[e.type], name: e.name || undefined, diameter: Math.round(g.width(e) * 1000), ...(e.slope ? { depth_start: e.slope[0], depth_end: e.slope[e.slope.length - 1] } : { depth: pipeDepth(e) }) });
 /** Reservoirs as OpenStreetMap tags. OSM has no established tag for aquifers, so they get a descriptive one. */
 const RESERVOIR_TAGS = {
   drinking: { man_made: 'reservoir_covered', content: 'water', substance: 'drinking_water' },
   stormtank: { man_made: 'storage_tank', content: 'stormwater' },
   cistern: { man_made: 'storage_tank', content: 'water' },
   aquifer: { geological: 'aquifer' },
+  ore: { geological: 'ore_deposit' },
 };
-const reservoirTags = (r) => ({ ...RESERVOIR_TAGS[r.type], location: 'underground', name: r.name || undefined, depth: reservoirDepth(r), height: reservoirHeight(r), volume: Math.round(reservoirCapacity(r)) });
-const wellTags = (doc, p) => (isWell(p) ? { depth: wellInfo(doc, p).depth } : {});
+const reservoirTags = (r) => ({ ...RESERVOIR_TAGS[r.type], location: 'underground', name: r.name || undefined, depth: reservoirDepth(r), height: reservoirHeight(r), ...(r.type === 'ore' ? { resource: r.ore, tonnes: Math.round(oreTonnes(r)) } : { volume: Math.round(reservoirCapacity(r)) }) });
+const wellTags = (doc, p) => (isWell(p) ? { depth: wellInfo(doc, p).depth } : isShaft(p) ? { depth: mineReport(doc).shafts.get(p).depth } : {});
 const MAT_TAGS = {
   [MAT.PARK]: { leisure: 'park' },
   [MAT.FOREST]: { natural: 'wood', landuse: 'forest' },
@@ -65,7 +68,7 @@ export const PLACE_TAGS = {
   museum: { tourism: 'museum' }, theatre: { amenity: 'theatre' }, cinema: { amenity: 'cinema' }, stadium: { leisure: 'stadium' }, gym: { leisure: 'sports_centre' }, park: { leisure: 'park' }, playground: { leisure: 'playground' }, zoo: { tourism: 'zoo' }, beach: { natural: 'beach' },
   church: { amenity: 'place_of_worship', religion: 'christian' }, mosque: { amenity: 'place_of_worship', religion: 'muslim' }, temple: { amenity: 'place_of_worship' }, cemetery: { landuse: 'cemetery' },
   hotel: { tourism: 'hotel' }, campsite: { tourism: 'camp_site' },
-  industrial: { landuse: 'industrial' }, factory: { man_made: 'works' }, warehouse: { building: 'warehouse' }, port: { landuse: 'port' }, power: { power: 'plant' }, farm: { landuse: 'farmyard' }, mine: { landuse: 'quarry' }, construction: { landuse: 'construction' }, office: { office: 'yes' },
+  industrial: { landuse: 'industrial' }, factory: { man_made: 'works' }, warehouse: { building: 'warehouse' }, port: { landuse: 'port' }, power: { power: 'plant' }, farm: { landuse: 'farmyard' }, mine: { landuse: 'quarry' }, mineshaft: { man_made: 'mineshaft' }, construction: { landuse: 'construction' }, office: { office: 'yes' },
   waterworks: { man_made: 'water_works' }, watertower: { man_made: 'water_tower' }, reservoir: { man_made: 'reservoir_covered' }, well: { man_made: 'water_well' }, pumping: { man_made: 'pumping_station' }, sewage: { man_made: 'wastewater_plant' }, outfall: { man_made: 'outfall' },
   landmark: { tourism: 'attraction' }, monument: { historic: 'monument' }, castle: { historic: 'castle' }, lighthouse: { man_made: 'lighthouse' }, viewpoint: { tourism: 'viewpoint' }, peak: { natural: 'peak' }, cave: { natural: 'cave_entrance' }, waterfall: { waterway: 'waterfall' },
 };
