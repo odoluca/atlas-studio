@@ -1,10 +1,11 @@
 // Scene renderer with Canvas and SVG painters. All geometry passed to painters is in world meters.
-import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.6.1';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.6.1';
+import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.7.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.7.0';
 export { roadGeometry };
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.6.1';
-import { chaikin, polylineLength, pointAlong, hash2 } from './geom.js?v=2.6.1';
-import { PIPE_TYPES, pipeColor, uphillPipes, flowSinks, nearWater, offsetLaid } from './underground.js?v=2.6.1';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.7.0';
+import { chaikin, polylineLength, pointAlong, hash2 } from './geom.js?v=2.7.0';
+import { PIPE_TYPES, pipeColor, uphillPipes, flowSinks, nearWater, offsetLaid } from './underground.js?v=2.7.0';
+import { RESERVOIR_TYPES, reservoirShape, reservoirRings, reservoirColor, reservoirCapacity, formatVolume, labelPoint, isWell, wellInfo } from './reservoirs.js?v=2.7.0';
 
 export const FONT = "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif";
 
@@ -515,15 +516,42 @@ export function renderUndergroundVeil(painter, doc, bounds) {
 /** Drawn geometry of a pipe: its smoothed line, with networks laid under the same street 5 px apart. */
 export function pipeDrawGeometry(g, e, scale) { return offsetLaid(e, roadGeometry(g, e), 5 / scale); }
 
+/** Reservoir outlines: tanks filled and solid-edged, aquifers pale with a dashed edge (largest first). */
+function renderReservoirs(painter, doc, style, halo, inView, only) {
+  const list = (doc.reservoirs || []).filter((r) => !only || only.has(r.type)).map((r) => ({ r, shape: reservoirShape(r) })).filter((q) => inView(q.shape));
+  const natural = (q) => (RESERVOIR_TYPES[q.r.type].natural ? 0 : 1);
+  list.sort((a, b) => natural(a) - natural(b) || reservoirCapacity(b.r) - reservoirCapacity(a.r));
+  for (const q of list) {
+    const color = reservoirColor(q.r.type, style), soft = !natural(q);
+    painter.fillPolys(reservoirRings(q.r), color, { alpha: soft ? 0.16 : 0.34 });
+    if (!soft) painter.strokePolys([q.shape], { color: halo, width: 0, px: 4.5, closed: true, alpha: 0.9 });
+    painter.strokePolys(reservoirRings(q.r), { color, width: 0, px: soft ? 1.6 : 2.2, closed: true, dash: soft ? [5, 3] : null, cap: 'butt' });
+  }
+  return list;
+}
+/** Names and capacities of reservoirs, where the outline is large enough on screen to hold them. */
+function renderReservoirLabels(painter, list, scale, style, halo) {
+  for (const { r, shape } of list) {
+    const w = (Math.max(...shape.map((p) => p.x)) - Math.min(...shape.map((p) => p.x))) * scale;
+    const title = r.name || RESERVOIR_TYPES[r.type].label;
+    if (w < title.length * 6.5) continue;
+    const p = labelPoint(shape, r.holes), color = reservoirColor(r.type, style);
+    painter.text(title, p.x, p.y - 7 / scale, { size: 12, color, halo, weight: 700, italic: !!RESERVOIR_TYPES[r.type].natural });
+    painter.text(formatVolume(reservoirCapacity(r)), p.x, p.y + 8 / scale, { size: 10.5, color, halo, weight: 500 });
+  }
+}
+
 /**
  * Pipes with flow arrows, uphill stretches (need pumping) in dashed red, manholes, hydrants and outfalls.
  * opts.only: a set of pipe types to draw (all when absent).
  */
 export function renderUnderground(painter, doc, scale, bounds, opts = {}) {
   const g = doc.underground;
-  if (!g || !g.edges.size) return;
+  const wells = doc.places.filter((p) => isWell(p) && (!opts.only || opts.only.has('water')));
+  if (!g || (!g.edges.size && !doc.reservoirs?.length && !wells.length)) return;
   const style = doc.settings.style, halo = style === 'night' ? '#0d1016' : '#ffffff';
   const inView = (pts) => !bounds || pts.some((p) => p.x >= bounds.minX - 50 && p.x <= bounds.maxX + 50 && p.y >= bounds.minY - 50 && p.y <= bounds.maxY + 50);
+  const tanks = renderReservoirs(painter, doc, style, halo, inView, opts.only);
   const groups = new Map();
   for (const e of g.edges.values()) {
     if (opts.only && !opts.only.has(e.type)) continue;
@@ -602,6 +630,14 @@ export function renderUnderground(painter, doc, scale, bounds, opts = {}) {
     if (opts.only && !opts.only.has(type)) continue;
     painter.circle(node.x, node.y, 6, { fill: pipeColor(type, style), stroke: halo, px: 2 });
     painter.text('⇣', node.x, node.y, { size: 9, color: '#ffffff', weight: 700 });
+  }
+  renderReservoirLabels(painter, tanks, scale, style, halo);
+  // Wells: a ring round the pin, solid when the well reaches water and dashed when it is dry
+  for (const p of wells) {
+    if (!inView([p])) continue;
+    const r = 15 / scale, ring = Array.from({ length: 24 }, (_, i) => ({ x: p.x + Math.cos((i / 12) * Math.PI) * r, y: p.y + Math.sin((i / 12) * Math.PI) * r }));
+    const wet = wellInfo(doc, p).reaches;
+    painter.strokePolys([ring], { color: wet ? reservoirColor('aquifer', style) : UPHILL_COLOR, width: 0, px: 2, closed: true, dash: wet ? null : [2, 1.5], cap: 'butt' });
   }
 }
 

@@ -1,10 +1,11 @@
 // Geometry for the 3D view, as plain typed arrays (no Three.js here, so it runs under Node tests).
 // World coordinates are metres with y pointing south; the 3D frame is x east, y up, z south,
 // centred on `origin` so the numbers stay small. `hy(h)` maps a terrain height to 3D y.
-import { CELL, MAT } from './terrain.js?v=2.6.1';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.6.1';
-import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon } from './geom.js?v=2.6.1';
-import { PIPE_TYPES, pipeDepth, offsetLaid } from './underground.js?v=2.6.1';
+import { CELL, MAT } from './terrain.js?v=2.7.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.7.0';
+import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon, polygonArea } from './geom.js?v=2.7.0';
+import { PIPE_TYPES, pipeDepth, offsetLaid } from './underground.js?v=2.7.0';
+import { RESERVOIR_TYPES, reservoirRings, reservoirHeight, reservoirDepth, lowestGround, connectedNodes, isWell, wellInfo } from './reservoirs.js?v=2.7.0';
 
 /** 3D view options and their defaults (kept in preferences). */
 export const DEFAULT_3D = { relief: 1.5, hour: 15, shadows: true, trees: true, labels: true, contours: true, detail: 'normal' };
@@ -72,7 +73,9 @@ export function triangulate(pts) {
   const sgn = A >= 0 ? 1 : -1;
   const idx = [...Array(n).keys()];
   const out = [];
+  const same = (p, q) => p.x === q.x && p.y === q.y; // bridges to holes visit a point twice
   const inTri = (p, a, b, c) => {
+    if (same(p, a) || same(p, b) || same(p, c)) return false;
     const d1 = cross2(a, b, p) * sgn, d2 = cross2(b, c, p) * sgn, d3 = cross2(c, a, p) * sgn;
     return d1 >= 0 && d2 >= 0 && d3 >= 0;
   };
@@ -92,6 +95,22 @@ export function triangulate(pts) {
   if (idx.length === 3) out.push([idx[0], idx[1], idx[2]]);
   else for (let k = 1; k < idx.length - 1; k++) out.push([idx[0], idx[k], idx[k + 1]]);
   return out;
+}
+
+/** One outline around a polygon with holes: each hole is joined to it by a cut, at the closest points with a clear line. */
+export function bridgeHoles(outer, holes) {
+  let ring = outer.slice();
+  const left = holes.map((h) => ((polygonArea(h) > 0) === (polygonArea(outer) > 0) ? h.slice().reverse() : h));
+  const crosses = (a, b, s) => s.some((p, i) => { const q = s[(i + 1) % s.length]; return cross2(a, b, p) * cross2(a, b, q) < 0 && cross2(p, q, a) * cross2(p, q, b) < 0; });
+  while (left.length) {
+    const pairs = [];
+    left.forEach((h, k) => h.forEach((p, i) => ring.forEach((q, j) => pairs.push({ k, i, j, d: (p.x - q.x) ** 2 + (p.y - q.y) ** 2 }))));
+    pairs.sort((a, b) => a.d - b.d);
+    const { k, i, j } = pairs.find((c) => ![ring, ...left].some((s) => crosses(left[c.k][c.i], ring[c.j], s))) || pairs[0];
+    const h = left.splice(k, 1)[0];
+    ring = [...ring.slice(0, j + 1), ...h.slice(i), ...h.slice(0, i + 1), ...ring.slice(j)];
+  }
+  return ring;
 }
 
 /** Roof height (3D y) of a building with `levels` floors: above the average ground, and clear of its highest corner. */
@@ -280,6 +299,69 @@ export function pipeArrays(g, T, hy, origin, colorOf, sides = 8) {
       const a0 = base + i * sides + k, a1 = base + i * sides + ((k + 1) % sides), b0 = a0 + sides, b1 = a1 + sides;
       idx.push(a0, b0, a1, a1, b0, b1);
     }
+  }
+  return { positions: new Float32Array(pos), colors: new Float32Array(col), indices: new Uint32Array(idx) };
+}
+
+/** Flat top and floor (3D y) of a reservoir: the top is covered by its depth even under the lowest ground. */
+export function reservoirLevels(r, T, hy) {
+  const top = hy(lowestGround(T, r)) - reservoirDepth(r);
+  return { top, floor: top - reservoirHeight(r) };
+}
+
+/**
+ * Reservoirs as closed prisms (triangle list, render double-sided) with the edges of their top, floor and corners
+ * as line segments. colorOf(type) -> [r,g,b].
+ */
+export function reservoirArrays(list, T, hy, origin, colorOf) {
+  const pos = [], col = [], lines = [], lineCol = [];
+  for (const r of list) {
+    const rings = reservoirRings(r), { top, floor } = reservoirLevels(r, T, hy), c = colorOf(r.type);
+    const put = (p, y) => { pos.push(p.x - origin.x, y, p.y - origin.y); col.push(c[0], c[1], c[2]); };
+    const line = (p, y0, q, y1) => { lines.push(p.x - origin.x, y0, p.y - origin.y, q.x - origin.x, y1, q.y - origin.y); lineCol.push(...c, ...c); };
+    const round = r.shape === 'circle' || RESERVOIR_TYPES[r.type].natural;
+    for (const s of rings) s.forEach((p, i) => {
+      const q = s[(i + 1) % s.length];
+      put(p, floor); put(q, floor); put(q, top); put(p, floor); put(q, top); put(p, top);
+      line(p, top, q, top); line(p, floor, q, floor);
+      if (!round) line(p, floor, p, top);
+    });
+    const pts = bridgeHoles(rings[0], rings.slice(1));
+    for (const tri of triangulate(pts)) for (const y of [top, floor]) for (const i of tri) put(pts[i], y);
+  }
+  return { positions: new Float32Array(pos), colors: new Float32Array(col), lines: new Float32Array(lines), lineColors: new Float32Array(lineCol) };
+}
+
+/**
+ * Upright shafts: from each pipe joined to a reservoir into that reservoir, and each well from the ground to its
+ * bottom. Returns [{ x, y, top, floor, r, type }] in map coordinates and 3D heights; type is a pipe type.
+ */
+export function shafts(doc, T, hy) {
+  const out = [], g = doc.underground;
+  for (const r of doc.reservoirs || []) {
+    const lv = reservoirLevels(r, T, hy), layer = RESERVOIR_TYPES[r.type].layer;
+    for (const n of connectedNodes(g, r)) {
+      const e = g.edgesAt(n.id).find((q) => !q.auto && g.layerOf(q) === layer), rad = Math.max(0.7, g.width(e) / 2);
+      const y = hy(T.heightAt(n.x, n.y)) - pipeDepth(e) - rad, into = Math.min(1.5, (lv.top - lv.floor) / 2);
+      if (y > lv.top - into) out.push({ x: n.x, y: n.y, top: y, floor: lv.top - into, r: rad, type: e.type });
+      else if (y < lv.floor + into) out.push({ x: n.x, y: n.y, top: lv.floor + into, floor: y, r: rad, type: e.type });
+    }
+  }
+  for (const p of doc.places) if (isWell(p)) {
+    const ground = hy(T.heightAt(p.x, p.y)), w = wellInfo(doc, p);
+    // With exaggerated relief the aquifer sits lower than its true depth: keep the well ending inside it
+    const lv = w.reaches ? reservoirLevels(w.aquifer, T, hy) : null;
+    const floor = lv ? Math.max(lv.floor, lv.top - (w.depth - w.waterDepth)) : ground - w.depth;
+    out.push({ x: p.x, y: p.y, top: ground + 1, floor, r: 1, type: 'water', well: true });
+  }
+  return out;
+}
+export function shaftArrays(list, origin, colorOf, sides = 10) {
+  const pos = [], col = [], idx = [];
+  for (const s of list) {
+    const c = colorOf(s.type), base = pos.length / 3;
+    for (const y of [s.top, s.floor]) for (let k = 0; k < sides; k++) { const a = (k / sides) * Math.PI * 2; pos.push(s.x - origin.x + Math.cos(a) * s.r, y, s.y - origin.y + Math.sin(a) * s.r); col.push(...c); }
+    for (let k = 0; k < sides; k++) { const a = base + k, b = base + ((k + 1) % sides); idx.push(a, b, a + sides, b, b + sides, a + sides); }
   }
   return { positions: new Float32Array(pos), colors: new Float32Array(col), indices: new Uint32Array(idx) };
 }

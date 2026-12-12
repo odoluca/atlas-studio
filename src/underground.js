@@ -1,9 +1,9 @@
 // Underground networks: water mains, sewers, storm drains, culverts and aqueducts.
 // They live in their own RoadGraph (doc.underground) with PIPE_TYPES, so they snap, join, split and erase like roads
 // but never join roads or each other's networks. Gravity networks carry flow from edge.a to edge.b.
-import { RoadGraph, roadGeometry } from './roads.js?v=2.6.1';
-import { MAT } from './terrain.js?v=2.6.1';
-import { polylineLength, pointAlong } from './geom.js?v=2.6.1';
+import { RoadGraph, roadGeometry } from './roads.js?v=2.7.0';
+import { MAT } from './terrain.js?v=2.7.0';
+import { polylineLength, pointAlong } from './geom.js?v=2.7.0';
 
 /** width = pipe diameter in metres, depth = cover to the top of the pipe in metres, px = minimum drawn width. */
 export const PIPE_TYPES = {

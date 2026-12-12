@@ -1,0 +1,199 @@
+// Underground reservoirs: drinking water reservoirs, storm tanks, cisterns and aquifers, drawn as outlines.
+// Wells are places of category 'well' (with an optional depth) that reach down into an aquifer.
+// Reservoirs live in doc.reservoirs: { id, type, pts: [{x,y}], name, depth, height } plus shape: 'circle', cx, cy, r for
+// round ones. An aquifer painted with the brush has painted: true and may have holes: [[{x,y}], ...]. depth is the cover over the top and height the inside height, in metres (0 = the type's default).
+import { uid, polygonArea, pointInPolygon, bbox, chaikin, closestOnPolyline } from './geom.js?v=2.7.0';
+import { waterOutlets, lowestNode } from './underground.js?v=2.7.0';
+
+/**
+ * layer = the pipe network that can join it, fill = share of the volume that is water. natural = a body of
+ * groundwater: soft outline, and only wells reach it, never a pipe directly.
+ */
+export const RESERVOIR_TYPES = {
+  drinking:  { label: 'Drinking water', layer: 'water', depth: 2,  height: 5,  fill: 1,   color: '#1f6fd1', night: '#5aa2ff' },
+  stormtank: { label: 'Storm tank',     layer: 'storm', depth: 4,  height: 8,  fill: 1,   color: '#0d9aa5', night: '#3fd0d8' },
+  cistern:   { label: 'Cistern',        layer: 'water', depth: 1,  height: 3,  fill: 1,   color: '#7a5ac8', night: '#b79cff' },
+  aquifer:   { label: 'Aquifer',        layer: 'water', depth: 15, height: 10, fill: 0.2, color: '#3a86b8', night: '#7cc4ee', natural: true },
+};
+/** How close (metres) a pipe end must be to a reservoir's wall to count as joined to it. */
+const WALL_TOL = 1.5;
+
+export const reservoirDepth = (r) => r.depth || RESERVOIR_TYPES[r.type]?.depth || 2;
+export const reservoirHeight = (r) => r.height || RESERVOIR_TYPES[r.type]?.height || 4;
+export const reservoirColor = (type, style) => (style === 'night' ? RESERVOIR_TYPES[type]?.night : RESERVOIR_TYPES[type]?.color) || '#888';
+
+/** Outline as drawn: the corners, rounded off for natural water bodies given by a few corners (not painted ones). */
+export function reservoirShape(r) {
+  return RESERVOIR_TYPES[r.type]?.natural && r.shape !== 'circle' && !r.painted ? chaikin(r.pts, 2, true) : r.pts;
+}
+/** The outline followed by any holes. */
+export const reservoirRings = (r) => [reservoirShape(r), ...(r.holes || [])];
+const inRings = (x, y, rings) => pointInPolygon(x, y, rings[0]) && !rings.slice(1).some((h) => pointInPolygon(x, y, h));
+export const insideReservoir = (r, x, y) => inRings(x, y, reservoirRings(r));
+/** Squared distance to the nearest wall, holes included. */
+export const wallDistance2 = (r, x, y) => Math.min(...reservoirRings(r).map((s) => closestOnPolyline(x, y, [...s, s[0]]).d2));
+export function moveReservoir(r, dx, dy) {
+  for (const ring of [r.pts, ...(r.holes || [])]) for (const q of ring) { q.x += dx; q.y += dy; }
+  if (r.shape === 'circle') { r.cx += dx; r.cy += dy; }
+}
+export const reservoirArea = (r) => reservoirRings(r).reduce((sum, s, i) => sum + Math.abs(polygonArea(s)) * (i ? -1 : 1), 0);
+/** Water it can hold, in cubic metres. An aquifer holds water only in the pores of the rock. */
+export const reservoirCapacity = (r) => reservoirArea(r) * reservoirHeight(r) * (RESERVOIR_TYPES[r.type]?.fill ?? 1);
+
+export function formatVolume(v) {
+  if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)} million m³`;
+  const step = v >= 1000 ? 100 : v >= 100 ? 10 : 1;
+  return `${(Math.round(v / step) * step).toLocaleString('en-US')} m³`;
+}
+
+export function circlePoints(cx, cy, r) {
+  const n = Math.max(16, Math.min(72, Math.round(r * 1.5))), pts = [];
+  for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r }); }
+  return pts;
+}
+
+/** Lowest ground (metres) over the reservoir, so its flat top can be covered everywhere. */
+export function lowestGround(T, r) {
+  const rings = reservoirRings(r), shape = rings[0], b = bbox(shape);
+  let lo = Infinity;
+  for (const p of shape) lo = Math.min(lo, T.heightAt(p.x, p.y));
+  const step = Math.max(4, Math.max(b.maxX - b.minX, b.maxY - b.minY) / 24);
+  for (let x = b.minX + step / 2; x < b.maxX; x += step) for (let y = b.minY + step / 2; y < b.maxY; y += step) if (inRings(x, y, rings)) lo = Math.min(lo, T.heightAt(x, y));
+  return lo;
+}
+
+/** A point well inside the outline for its label: the centroid, or the middle of the widest span when that is outside. */
+export function labelPoint(shape, holes = []) {
+  let A = 0, cx = 0, cy = 0;
+  const o = shape[0]; // relative to a corner, for accuracy far from the origin
+  for (let i = 0; i < shape.length; i++) {
+    const px = shape[i].x - o.x, py = shape[i].y - o.y, q = shape[(i + 1) % shape.length], qx = q.x - o.x, qy = q.y - o.y, k = px * qy - qx * py;
+    A += k; cx += (px + qx) * k; cy += (py + qy) * k;
+  }
+  if (Math.abs(A) > 1e-9) { const c = { x: o.x + cx / (3 * A), y: o.y + cy / (3 * A) }; if (inRings(c.x, c.y, [shape, ...holes])) return c; }
+  const b = bbox(shape);
+  let best = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 }, bw = 0;
+  for (let k = 1; k < 8; k++) {
+    const y = b.minY + ((b.maxY - b.minY) * k) / 8, xs = [];
+    for (const s of [shape, ...holes]) for (let i = 0; i < s.length; i++) { const p = s[i], q = s[(i + 1) % s.length]; if ((p.y > y) !== (q.y > y)) xs.push(p.x + ((q.x - p.x) * (y - p.y)) / (q.y - p.y)); }
+    xs.sort((m, n) => m - n);
+    for (let i = 0; i + 1 < xs.length; i += 2) if (xs[i + 1] - xs[i] > bw) { bw = xs[i + 1] - xs[i]; best = { x: (xs[i] + xs[i + 1]) / 2, y }; }
+  }
+  return best;
+}
+
+/** Nearest point on a reservoir's outline. */
+function wallPoint(r, x, y) { const s = reservoirShape(r); return closestOnPolyline(x, y, [...s, s[0]]); }
+
+/** Where a pipe end of `layer` near a reservoir's wall should go: { x, y, id }, or null when none is within reach. */
+export function snapToReservoir(list, layer, x, y, reach) {
+  let best = null;
+  for (const r of list || []) {
+    const t = RESERVOIR_TYPES[r.type];
+    if (!t || t.natural || t.layer !== layer) continue;
+    const c = wallPoint(r, x, y);
+    if (c && c.d2 <= reach * reach && (!best || c.d2 < best.d2)) best = { x: c.x, y: c.y, id: r.id, d2: c.d2 };
+  }
+  return best;
+}
+
+/**
+ * Nodes of the pipe graph joined to a reservoir: drawn pipes of its network that meet its wall or end inside it.
+ * Laid street pipes only pass over a reservoir, so they count only through a drawn pipe.
+ */
+export function connectedNodes(g, r) {
+  if (!RESERVOIR_TYPES[r.type] || RESERVOIR_TYPES[r.type].natural) return [];
+  const layer = RESERVOIR_TYPES[r.type].layer, shape = reservoirShape(r), b = bbox(shape), out = [];
+  for (const n of g.nodes.values()) {
+    if (n.x < b.minX - WALL_TOL || n.x > b.maxX + WALL_TOL || n.y < b.minY - WALL_TOL || n.y > b.maxY + WALL_TOL) continue;
+    const es = g.edgesAt(n.id);
+    if (!es.some((e) => !e.auto && g.layerOf(e) === layer)) continue;
+    const onWall = closestOnPolyline(n.x, n.y, [...shape, shape[0]]).d2 <= WALL_TOL * WALL_TOL;
+    if (onWall || (es.length === 1 && pointInPolygon(n.x, n.y, shape))) out.push(n);
+  }
+  return out;
+}
+
+/** After a reservoir changed shape, pull the pipe ends that were joined to it (node ids) back onto its wall. */
+export function reattach(g, ids, r) {
+  const joined = new Set(connectedNodes(g, r).map((n) => n.id));
+  for (const id of ids) {
+    const n = g.nodes.get(id);
+    if (!n || joined.has(id)) continue;
+    const c = wallPoint(r, n.x, n.y);
+    g.moveNode(id, c.x, c.y);
+  }
+}
+
+// ---------- wells ----------
+const DEFAULT_WELL_DEPTH = 30;
+export const isWell = (p) => p?.category === 'well';
+/** Height (metres) of a reservoir's flat top; for an aquifer this is the water table. */
+export const topLevel = (T, r) => lowestGround(T, r) - reservoirDepth(r);
+/**
+ * What a well finds below it: { depth, aquifer, waterDepth, reaches }. Without a depth of its own a well goes far
+ * enough into the aquifer under it. waterDepth is how far down the water table is at the well.
+ */
+export function wellInfo(doc, p) {
+  const T = doc.terrain, ground = T.heightAt(p.x, p.y);
+  let aquifer = null, waterDepth = Infinity;
+  for (const r of doc.reservoirs || []) {
+    if (r.type !== 'aquifer' || !insideReservoir(r, p.x, p.y)) continue;
+    const d = ground - topLevel(T, r);
+    if (d < waterDepth) { waterDepth = d; aquifer = r; }
+  }
+  if (!aquifer) return { depth: p.depth || DEFAULT_WELL_DEPTH, aquifer: null, waterDepth: null, reaches: false };
+  const depth = p.depth || Math.ceil(waterDepth + reservoirHeight(aquifer) * 0.6);
+  return { depth, aquifer, waterDepth, reaches: depth > waterDepth };
+}
+/** Water pipe nodes joined to a well. */
+export const wellNodes = (g, p) => [...g.nodes.values()].filter((n) => Math.hypot(n.x - p.x, n.y - p.y) <= WALL_TOL && g.edgesAt(n.id).some((e) => g.layerOf(e) === 'water'));
+
+/** Where a pipe end should go, unless a pipe (`near`, from RoadGraph.nearest) is closer still. */
+export function snapToWaterFirst(doc, layer, x, y, reach, near) {
+  const to = snapToWater(doc, layer, x, y, reach);
+  return to && (!near || to.d2 < near.d2 || (near.x - to.x) ** 2 + (near.y - to.y) ** 2 < 0.25) ? to : null;
+}
+/** Where a pipe end should go: a well within reach (water pipes), else a reservoir's wall, else null. */
+export function snapToWater(doc, layer, x, y, reach) {
+  let best = null;
+  if (layer === 'water') for (const p of doc.places) {
+    if (!isWell(p)) continue;
+    const d2 = (p.x - x) ** 2 + (p.y - y) ** 2;
+    if (d2 <= reach * reach && (!best || d2 < best.d2)) best = { x: p.x, y: p.y, id: p.id, d2 };
+  }
+  return best || snapToReservoir(doc.reservoirs, layer, x, y, reach);
+}
+
+/** Where storm drains should flow: nodes by the water and pipes joined to storm tanks, else the lowest node. */
+export function stormOutlets(doc) {
+  const g = doc.underground, T = doc.terrain;
+  const outs = new Set(waterOutlets(g, T, doc.roads, 'storm'));
+  for (const r of doc.reservoirs || []) if (r.type === 'stormtank') for (const n of connectedNodes(g, r)) outs.add(n.id);
+  if (outs.size) return [...outs];
+  const lo = lowestNode(g, T, 'storm');
+  return lo ? [lo.id] : [];
+}
+
+/** True when the map already has somewhere for the water mains to draw from. */
+export const hasWaterSource = (doc) => doc.places.some((p) => ['waterworks', 'watertower', 'reservoir', 'well'].includes(p.category)) || (doc.reservoirs || []).some((r) => RESERVOIR_TYPES[r.type]?.layer === 'water' && !RESERVOIR_TYPES[r.type].natural);
+
+// ---------- saving ----------
+const r2 = (v) => +(+v).toFixed(2);
+const ringOut = (ring) => ring.map((p) => [r2(p.x), r2(p.y)]), ringIn = (ring) => ring.map(([x, y]) => ({ x, y }));
+const isRing = (v) => Array.isArray(v) && v.length >= 3 && v.every((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+export const reservoirsToJSON = (list) => list.map((r) => ({
+  id: r.id, type: r.type, name: r.name || '', pts: ringOut(r.pts),
+  ...(r.painted ? { painted: true } : {}), ...(r.holes?.length ? { holes: r.holes.map(ringOut) } : {}),
+  ...(r.depth ? { depth: r.depth } : {}), ...(r.height ? { height: r.height } : {}),
+  ...(r.shape === 'circle' ? { shape: 'circle', cx: r2(r.cx), cy: r2(r.cy), r: r2(r.r) } : {}),
+}));
+export function reservoirsFromJSON(j) {
+  if (!Array.isArray(j)) return [];
+  const pos = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+  return j.filter((r) => r && RESERVOIR_TYPES[r.type] && isRing(r.pts)).map((r) => ({
+    id: r.id || uid('r'), type: r.type, name: String(r.name || ''), pts: ringIn(r.pts), depth: pos(r.depth), height: pos(r.height),
+    ...(r.painted && RESERVOIR_TYPES[r.type].natural ? { painted: true, ...(Array.isArray(r.holes) && r.holes.some(isRing) ? { holes: r.holes.filter(isRing).map(ringIn) } : {}) } : {}),
+    ...(r.shape === 'circle' && pos(r.r) && Number.isFinite(r.cx) && Number.isFinite(r.cy) ? { shape: 'circle', cx: r.cx, cy: r.cy, r: r.r } : {}),
+  }));
+}

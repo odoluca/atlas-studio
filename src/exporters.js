@@ -1,8 +1,9 @@
 // Georeferenced exports: GeoJSON, OpenStreetMap XML, and an ESRI ASCII grid of the terrain.
-import { CELL, MAT, maskOutlines, isolines, cellRanges, TILE, TILE_M } from './terrain.js?v=2.6.1';
-import { roadGeometry } from './roads.js?v=2.6.1';
-import { pipeDepth } from './underground.js?v=2.6.1';
-import { chaikin, pointInPolygon, polygonArea } from './geom.js?v=2.6.1';
+import { CELL, MAT, maskOutlines, isolines, cellRanges, TILE, TILE_M } from './terrain.js?v=2.7.0';
+import { roadGeometry } from './roads.js?v=2.7.0';
+import { pipeDepth } from './underground.js?v=2.7.0';
+import { reservoirRings, reservoirDepth, reservoirHeight, reservoirCapacity, isWell, wellInfo } from './reservoirs.js?v=2.7.0';
+import { chaikin, pointInPolygon, polygonArea, bbox } from './geom.js?v=2.7.0';
 
 const M_PER_DEG = 111320;
 
@@ -37,6 +38,15 @@ const PIPE_TAGS = {
   aqueduct: { man_made: 'pipeline', substance: 'water', location: 'underground', usage: 'transmission' },
 };
 const pipeTags = (g, e) => ({ ...PIPE_TAGS[e.type], name: e.name || undefined, diameter: Math.round(g.width(e) * 1000), depth: pipeDepth(e) });
+/** Reservoirs as OpenStreetMap tags. OSM has no established tag for aquifers, so they get a descriptive one. */
+const RESERVOIR_TAGS = {
+  drinking: { man_made: 'reservoir_covered', content: 'water', substance: 'drinking_water' },
+  stormtank: { man_made: 'storage_tank', content: 'stormwater' },
+  cistern: { man_made: 'storage_tank', content: 'water' },
+  aquifer: { geological: 'aquifer' },
+};
+const reservoirTags = (r) => ({ ...RESERVOIR_TAGS[r.type], location: 'underground', name: r.name || undefined, depth: reservoirDepth(r), height: reservoirHeight(r), volume: Math.round(reservoirCapacity(r)) });
+const wellTags = (doc, p) => (isWell(p) ? { depth: wellInfo(doc, p).depth } : {});
 const MAT_TAGS = {
   [MAT.PARK]: { leisure: 'park' },
   [MAT.FOREST]: { natural: 'wood', landuse: 'forest' },
@@ -56,7 +66,7 @@ export const PLACE_TAGS = {
   church: { amenity: 'place_of_worship', religion: 'christian' }, mosque: { amenity: 'place_of_worship', religion: 'muslim' }, temple: { amenity: 'place_of_worship' }, cemetery: { landuse: 'cemetery' },
   hotel: { tourism: 'hotel' }, campsite: { tourism: 'camp_site' },
   industrial: { landuse: 'industrial' }, factory: { man_made: 'works' }, warehouse: { building: 'warehouse' }, port: { landuse: 'port' }, power: { power: 'plant' }, farm: { landuse: 'farmyard' }, mine: { landuse: 'quarry' }, construction: { landuse: 'construction' }, office: { office: 'yes' },
-  waterworks: { man_made: 'water_works' }, watertower: { man_made: 'water_tower' }, reservoir: { man_made: 'reservoir_covered' }, pumping: { man_made: 'pumping_station' }, sewage: { man_made: 'wastewater_plant' }, outfall: { man_made: 'outfall' },
+  waterworks: { man_made: 'water_works' }, watertower: { man_made: 'water_tower' }, reservoir: { man_made: 'reservoir_covered' }, well: { man_made: 'water_well' }, pumping: { man_made: 'pumping_station' }, sewage: { man_made: 'wastewater_plant' }, outfall: { man_made: 'outfall' },
   landmark: { tourism: 'attraction' }, monument: { historic: 'monument' }, castle: { historic: 'castle' }, lighthouse: { man_made: 'lighthouse' }, viewpoint: { tourism: 'viewpoint' }, peak: { natural: 'peak' }, cave: { natural: 'cave_entrance' }, waterfall: { waterway: 'waterfall' },
 };
 const LABEL_TAGS = { city: { place: 'city' }, district: { place: 'suburb' }, water: { place: 'locality', natural: 'water' }, park: { place: 'locality', leisure: 'park' } };
@@ -113,7 +123,7 @@ function nestRings(rings) {
 }
 
 function contentBounds(doc, buildings) {
-  const bs = [doc.terrain.bounds(), doc.roads.bounds(), doc.underground?.bounds()].filter(Boolean);
+  const bs = [doc.terrain.bounds(), doc.roads.bounds(), doc.underground?.bounds(), ...(doc.reservoirs || []).map((r) => bbox(r.pts))].filter(Boolean);
   const pts = [...doc.places, ...doc.labels];
   if (pts.length) bs.push({ minX: Math.min(...pts.map((p) => p.x)), minY: Math.min(...pts.map((p) => p.y)), maxX: Math.max(...pts.map((p) => p.x)), maxY: Math.max(...pts.map((p) => p.y)) });
   void buildings;
@@ -141,8 +151,9 @@ export function toGeoJSON(doc, buildings) {
   }
   const ug = doc.underground;
   if (ug) for (const e of ug.edges.values()) features.push({ type: 'Feature', id: e.id, properties: { layer: 'underground', kind: e.type, ...pipeTags(ug, e) }, geometry: { type: 'LineString', coordinates: roadGeometry(ug, e).map((p) => geo(p.x, p.y)) } });
+  for (const r of doc.reservoirs || []) features.push({ type: 'Feature', id: r.id, properties: { layer: 'underground', kind: r.type, ...reservoirTags(r) }, geometry: { type: 'Polygon', coordinates: reservoirRings(r).map(ring) } });
   for (const b of buildings || []) features.push({ type: 'Feature', properties: { layer: 'building', building: 'yes', 'building:levels': b.h, name: b.name || undefined, manual: b.manual ? true : undefined }, geometry: { type: 'Polygon', coordinates: [ring(b.pts)] } });
-  for (const p of doc.places) features.push({ type: 'Feature', id: p.id, properties: { layer: 'place', kind: p.category, name: p.name || undefined, ...(PLACE_TAGS[p.category] || {}) }, geometry: { type: 'Point', coordinates: geo(p.x, p.y) } });
+  for (const p of doc.places) features.push({ type: 'Feature', id: p.id, properties: { layer: 'place', kind: p.category, name: p.name || undefined, ...(PLACE_TAGS[p.category] || {}), ...wellTags(doc, p) }, geometry: { type: 'Point', coordinates: geo(p.x, p.y) } });
   for (const l of doc.labels) features.push({ type: 'Feature', id: l.id, properties: { layer: 'label', kind: l.kind, name: l.text, ...(LABEL_TAGS[l.kind] || {}) }, geometry: { type: 'Point', coordinates: geo(l.x, l.y) } });
   return JSON.stringify({ type: 'FeatureCollection', name: doc.name, generator: 'Atlas Studio', origin: { lat: doc.settings.originLat || 0, lon: doc.settings.originLon || 0, northBearing: doc.settings.northBearing || 0 }, features });
 }
@@ -159,14 +170,14 @@ export function toOSM(doc, buildings) {
   const node = (x, y, tags = null) => { const id = nextId--; const [lon, lat] = geo(x, y); nodes.push({ id, lon, lat, tags }); return id; };
   const way = (nodeIds, tags) => { const id = nextId--; ways.push({ id, nodeIds, tags }); return id; };
   const closedWay = (pts, tags) => { const ids = pts.map((p) => node(p.x, p.y)); ids.push(ids[0]); return way(ids, tags); };
-  // Areas (multipolygon relations when there are holes)
-  for (const a of areas) {
-    const tags = MAT_TAGS[a.mat];
-    if (a.rings.length === 1) { closedWay(a.rings[0], tags); continue; }
-    const outer = closedWay(a.rings[0], {});
-    const inners = a.rings.slice(1).map((r) => closedWay(r, {}));
+  // Areas are multipolygon relations when there are holes
+  const area = (rings, tags) => {
+    if (rings.length === 1) { closedWay(rings[0], tags); return; }
+    const outer = closedWay(rings[0], {});
+    const inners = rings.slice(1).map((r) => closedWay(r, {}));
     relations.push({ id: nextId--, members: [{ role: 'outer', ref: outer }, ...inners.map((ref) => ({ role: 'inner', ref }))], tags: { type: 'multipolygon', ...tags } });
-  }
+  };
+  for (const a of areas) area(a.rings, MAT_TAGS[a.mat]);
   for (const c of contours) way(c.pts.map((p) => node(p.x, p.y)), { contour: 'elevation', contour_ext: c.index ? 'elevation_major' : 'elevation_minor', ele: c.ele });
   // Roads share junction nodes
   const g = doc.roads;
@@ -192,8 +203,9 @@ export function toOSM(doc, buildings) {
       way([ugIds.get(e.a), ...pts.slice(1, -1).map((p) => node(p.x, p.y)), ugIds.get(e.b)], pipeTags(ug, e));
     }
   }
+  for (const r of doc.reservoirs || []) area(reservoirRings(r), reservoirTags(r));
   for (const b of buildings || []) closedWay(b.pts, { building: 'yes', 'building:levels': b.h, name: b.name || undefined });
-  for (const p of doc.places) node(p.x, p.y, { ...(PLACE_TAGS[p.category] || { tourism: 'attraction' }), name: p.name || undefined });
+  for (const p of doc.places) node(p.x, p.y, { ...(PLACE_TAGS[p.category] || { tourism: 'attraction' }), ...wellTags(doc, p), name: p.name || undefined });
   for (const l of doc.labels) node(l.x, l.y, { ...(LABEL_TAGS[l.kind] || { place: 'locality' }), name: l.text });
 
   const b0 = geo(bounds.minX, bounds.maxY), b1 = geo(bounds.maxX, bounds.minY);

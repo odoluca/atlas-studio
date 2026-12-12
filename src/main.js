@@ -1,17 +1,19 @@
 // Atlas Studio editor: view, tools, panels, history, autosave, export.
-import { newDoc, serialize, deserialize, History } from './state.js?v=2.6.1';
-import { MAT } from './terrain.js?v=2.6.1';
-import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.6.1';
-import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.6.1';
-import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.6.1';
-import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.6.1';
-import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.6.1';
-import { makeExample } from './sample.js?v=2.6.1';
-import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.6.1';
-import { APP_VERSION } from './version.js?v=2.6.1';
-import { DEFAULT_3D } from './scene3d.js?v=2.6.1';
-import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, reverseEdge } from './underground.js?v=2.6.1';
-import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength } from './geom.js?v=2.6.1';
+import { newDoc, serialize, deserialize, History } from './state.js?v=2.7.0';
+import { MAT } from './terrain.js?v=2.7.0';
+import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.7.0';
+import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.7.0';
+import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.7.0';
+import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.7.0';
+import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.7.0';
+import { makeExample } from './sample.js?v=2.7.0';
+import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.7.0';
+import { APP_VERSION } from './version.js?v=2.7.0';
+import { DEFAULT_3D } from './scene3d.js?v=2.7.0';
+import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, reverseEdge } from './underground.js?v=2.7.0';
+import { RESERVOIR_TYPES, reservoirRings, reservoirArea, insideReservoir, wallDistance2, moveReservoir, reservoirCapacity, reservoirHeight, reservoirsToJSON, reservoirsFromJSON, formatVolume, circlePoints, snapToWater, snapToWaterFirst, connectedNodes, reattach, stormOutlets, hasWaterSource, isWell, wellInfo, wellNodes } from './reservoirs.js?v=2.7.0';
+import { AquiferStroke } from './aquifer.js?v=2.7.0';
+import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength, bbox } from './geom.js?v=2.7.0';
 
 const $ = (id) => document.getElementById(id);
 
@@ -39,8 +41,8 @@ const DEFAULT_TS = {
   label: { kind: 'district', text: '' },
   building: { mode: 'rect', levels: 2, align: true, name: '' },
   roundabout: { radius: 14 },
-  underground: { type: 'water', name: '', depth: 0, snap: true, smooth: true, layWater: true, laySewer: true, layStorm: true, show: 'all' },
-  eraser: { radius: 30, roads: true, places: true, labels: true, buildings: true, pipes: true },
+  underground: { mode: 'pipe', tank: 'drinking', tankShape: 'rect', tankDepth: 0, tankHeight: 0, tankName: '', brush: 'add', radius: 120, wellDepth: 0, wellName: '', type: 'water', name: '', depth: 0, snap: true, smooth: true, layWater: true, laySewer: true, layStorm: true, show: 'all' },
+  eraser: { radius: 30, roads: true, places: true, labels: true, buildings: true, pipes: true, reservoirs: true, aquifers: true },
 };
 
 class App {
@@ -161,7 +163,7 @@ class App {
   updateHint() {
     if (this.is3D) { $('hint').textContent = 'Drag to orbit · right-drag to pan · scroll to zoom · Esc returns to 2D'; $('statusTool').textContent = '3D view'; return; }
     const hints = {
-      select: 'Click a road, place, or label to edit it. Drag handles to reshape roads. Double-click a road to add a point.',
+      select: 'Click a road, place, or label to edit it (pipes and reservoirs in the underground view). Drag handles to reshape roads. Double-click a road to add a point.',
       pan: 'Drag to pan. Scroll to zoom. Hold Space with any tool to pan.',
       road: 'Click to place points, double-click or Enter to finish. Or press and drag to draw freehand. Ends snap to roads.',
       grid: 'Drag along the first street to set direction and length, release, then move to set depth and click.',
@@ -174,7 +176,12 @@ class App {
       underground: 'Click to place points, double-click or Enter to finish, or drag freehand. Pipes join pipes of the same network only.',
       eraser: 'Drag to erase roads, places, labels and hand-drawn buildings (pipes too in the underground view). Use the Paint tool with Land to clear terrain paint.',
     };
-    $('hint').textContent = this.draft?.hint || hints[this.tool] || '';
+    const ugHints = {
+      tank: 'Draw the outline of a reservoir: drag a rectangle or circle, or click the corners of a polygon. Pipes snap to its walls.',
+      well: 'Click to dig a well. Over an aquifer it goes down to the water; elsewhere it is dry. Water pipes snap to it.',
+    };
+    if (this.paintingAquifer()) ugHints.tank = this.ts.underground.brush === 'erase' ? 'Drag to cut an aquifer back. [ and ] change the brush size.' : 'Drag to paint an aquifer. Start on one to extend it; [ and ] change the brush size.';
+    $('hint').textContent = this.draft?.hint || (this.tool === 'underground' && ugHints[this.ts.underground.mode]) || hints[this.tool] || '';
     $('statusTool').textContent = TOOLS.find((t) => t.id === this.tool)?.label || '';
   }
   bindUI() {
@@ -238,7 +245,7 @@ class App {
         label.appendChild(input); label.appendChild(document.createTextNode(f.label)); wrap.appendChild(label);
       } else if (f.type === 'seg') {
         label.textContent = f.label; wrap.appendChild(label);
-        const seg = document.createElement('div'); seg.className = 'seg';
+        const seg = document.createElement('div'); seg.className = f.fit ? 'seg fit' : 'seg';
         for (const [v, text] of f.options) { const b = document.createElement('button'); b.textContent = text; b.classList.toggle('active', v === val); b.onclick = () => { onChange(f.key, v); for (const c of seg.children) c.classList.toggle('active', c === b); }; seg.appendChild(b); }
         wrap.appendChild(seg);
       } else if (f.type === 'swatches') {
@@ -282,7 +289,10 @@ class App {
     const el = $('toolSettings');
     if (this.is3D) { this.render3DSettings(el); return; }
     const ts = this.ts[this.tool] || {};
-    const set = (k, v) => { ts[k] = v; prefs.set('ts.' + this.tool, ts); this.dirty = true; };
+    const set = (k, v) => {
+      ts[k] = v; prefs.set('ts.' + this.tool, ts); this.dirty = true;
+      if (this.tool === 'underground' && ['mode', 'tank', 'brush'].includes(k)) { this.draft = null; this.hover = null; this.renderToolSettings(); this.updateHint(); }
+    };
     const roadTypes = Object.entries(ROAD_TYPES).map(([k, v]) => [k, v.label]);
     const title = { type: 'section', label: TOOLS.find((t) => t.id === this.tool).label + ' settings' };
     let schema = [title];
@@ -335,6 +345,28 @@ class App {
         { type: 'info', html: 'Rectangle: press and drag. Circle: press at the centre and drag out the radius. Polygon: click each corner, then click the first corner, double-click or press <kbd>Enter</kbd> to close. Hand-drawn buildings are kept when automatic buildings regenerate, and automatic ones keep clear of them.' }); break;
       case 'underground': schema.push(
         { type: 'seg', key: 'show', label: 'Show', options: [['all', 'All'], ['water', 'Water'], ['sewer', 'Sewers'], ['storm', 'Storm']] },
+        { type: 'seg', fit: true, key: 'mode', label: 'Add', options: [['pipe', 'Pipes'], ['well', 'Wells'], ['tank', 'Reservoirs']] },
+        ...(ts.mode === 'tank' ? [
+          { type: 'swatches', key: 'tank', label: 'Reservoir', options: Object.entries(RESERVOIR_TYPES).map(([k, v]) => [k, v.label, v.color]) },
+          ...(this.paintingAquifer() ? [
+            { type: 'seg', key: 'brush', label: 'Brush', options: [['add', 'Paint'], ['erase', 'Erase']] },
+            { type: 'range', key: 'radius', label: 'Brush size', min: 5, max: 800, step: 5, unit: ' m' },
+          ] : [
+            { type: 'seg', fit: true, key: 'tankShape', label: 'Shape', options: [['rect', 'Rectangle'], ['circle', 'Circle'], ['poly', 'Polygon']] },
+          ]),
+          ...(this.paintingAquifer() && ts.brush === 'erase' ? [] : [
+            { type: 'text', key: 'tankName', label: 'Name (optional)', placeholder: this.paintingAquifer() ? 'e.g. Chalk Aquifer' : 'e.g. Hilltop Reservoir' },
+            { type: 'range', key: 'tankDepth', label: this.paintingAquifer() ? 'Depth to the water table' : 'Depth to the top', min: 0, max: 80, step: 0.5, unit: ' m', zeroLabel: 'type default' },
+            { type: 'range', key: 'tankHeight', label: this.paintingAquifer() ? 'Thickness' : 'Height', min: 0, max: 60, step: 0.5, unit: ' m', zeroLabel: 'type default' },
+          ]),
+          { type: 'info', html: this.paintingAquifer()
+            ? 'An <b>aquifer</b> is natural water-filled ground, so you paint it. Its top is the <b>water table</b>, and only wells reach it. A stroke that touches an aquifer extends it and keeps its name and depth; a stroke that links two makes them one. The name and depth here are for new aquifers.'
+            : 'Capacity is worked out from the area and height. Water mains and aqueducts join drinking water reservoirs and cisterns; storm drains and culverts join storm tanks.' },
+        ] : ts.mode === 'well' ? [
+          { type: 'text', key: 'wellName', label: 'Name (optional)', placeholder: 'e.g. Old Town Well' },
+          { type: 'range', key: 'wellDepth', label: 'Depth', min: 0, max: 200, step: 1, unit: ' m', zeroLabel: 'down to the water' },
+          { type: 'info', html: 'Paint an aquifer first (under Reservoirs), then dig wells over it. A solid ring means the well reaches the water table; a dashed red ring means it is dry.' },
+        ] : [
         { type: 'swatches', key: 'type', label: 'Draw',  options: Object.entries(PIPE_TYPES).map(([k, v]) => [k, v.label, v.color]) },
         { type: 'text', key: 'name', label: 'Name (optional)', placeholder: 'e.g. Harbour Interceptor' },
         { type: 'range', key: 'depth', label: 'Depth', min: 0, max: 30, step: 0.5, unit: ' m', zeroLabel: 'type default' },
@@ -347,14 +379,16 @@ class App {
         { type: 'check', key: 'layStorm', label: 'Storm drains' },
         { type: 'buttons', buttons: [{ label: 'Lay networks', cls: 'primary', onClick: () => this.layNetworks() }] },
         { type: 'buttons', buttons: [{ label: 'Set flow downhill', onClick: () => this.orientAllFlow() }, { label: 'Remove laid', onClick: () => this.removeLaid() }] },
-        { type: 'info', html: 'Copies the streets into each ticked network, replacing pipes laid before (pipes you drew stay). Sewers drain to the sewage treatment plant and storm drains to the nearest water. A plant and a water tower are added if the map has none.' }); break;
+        { type: 'info', html: 'Copies the streets into each ticked network, replacing pipes laid before (pipes you drew stay). Sewers drain to the sewage treatment plant and storm drains to the nearest water or joined storm tank. A plant is added if the map has none, and a water tower if it has no water source.' }])); break;
       case 'eraser': schema.push(
         { type: 'range', key: 'radius', label: 'Brush size', min: 5, max: 300, step: 1, unit: ' m' },
         { type: 'check', key: 'roads', label: 'Erase roads' },
         { type: 'check', key: 'places', label: 'Erase places' },
         { type: 'check', key: 'labels', label: 'Erase labels' },
         { type: 'check', key: 'buildings', label: 'Erase hand-drawn buildings' },
-        { type: 'check', key: 'pipes', label: 'Erase pipes (in the underground view)' }); break;
+        { type: 'check', key: 'pipes', label: 'Erase pipes (in the underground view)' },
+        { type: 'check', key: 'reservoirs', label: 'Erase tanks and cisterns (in the underground view)' },
+        { type: 'check', key: 'aquifers', label: 'Trim aquifers (in the underground view)' }); break;
       case 'select': schema.push({ type: 'info', html: 'Click to select. Drag a place or label to move it. Drag a road handle to reshape it; <kbd>Delete</kbd> removes the selected point or feature. <kbd>Ctrl+D</kbd> duplicates a place or label.' }); break;
       case 'pan': schema.push({ type: 'info', html: 'Drag to pan, scroll to zoom, <kbd>F</kbd> fits the map, <kbd>+</kbd>/<kbd>−</kbd> zoom. Hold <kbd>Space</kbd> with any tool to pan.' }); break;
     }
@@ -400,12 +434,61 @@ class App {
       { type: 'range', key: 'buildingDensity', label: 'Density', min: 0.4, max: 1.6, step: 0.05, pct: true },
       { type: 'info', html: 'Map-wide defaults. Buildings line roads marked “Generate buildings”, facing the street, set back from other roads and never on water, parks or forest. Select a road to give it its own style and density. Turning automatic buildings off freezes the current ones.' },
       { type: 'section', label: 'Map' },
-      { type: 'stats', rows: [['Roads', 'stRoads'], ['Buildings', 'stBuildings'], ['Places', 'stPlaces'], ['Labels', 'stLabels'], ['Pipes', 'stPipes'], ['Terrain tiles', 'stTiles']] },
+      { type: 'stats', rows: [['Roads', 'stRoads'], ['Buildings', 'stBuildings'], ['Places', 'stPlaces'], ['Labels', 'stLabels'], ['Pipes', 'stPipes'], ['Reservoirs', 'stTanks'], ['Terrain tiles', 'stTiles']] },
       { type: 'buttons', buttons: [{ label: 'Fit to map', onClick: () => this.fit() }, { label: 'Remove hidden roads', onClick: () => this.removeHiddenRoads() }] },
       { type: 'info', html: 'Roads left completely underneath a wider road (a street under a new avenue) are removed automatically when you draw roads or blocks. “Remove hidden roads” runs the same clean-up on demand, for example after reshaping.' },
     ];
     const obj = { ...s, seaLevel: T.seaLevel, viewRotation: Math.round(((this.view?.rot || 0) * 180) / Math.PI) };
     this.form(el, schema, obj, set);
+  }
+  /** Refresh the figures in the open Selection panel without rebuilding it under a slider being dragged. */
+  updateLiveInfo(text) { const el = $('liveInfo'); if (el) el.innerHTML = text(); }
+  wellText(p) {
+    const w = wellInfo(this.doc, p);
+    if (!w.aquifer) return `${w.depth} m deep. <b style="color:#d9462f">Dry: there is no aquifer below.</b> Paint one with the Underground tool, under Reservoirs.`;
+    const down = `${w.waterDepth.toFixed(1)} m down here`;
+    if (!w.reaches) return `${w.depth} m deep. <b style="color:#d9462f">Dry: it stops above the water table</b>, which is ${down}.`;
+    const joined = wellNodes(this.doc.underground, p).length ? 'A water pipe is joined to it.' : 'Draw a water main from it to supply the town.';
+    return `${w.depth} m deep, drawing from ${w.aquifer.name ? `“${escHtml(w.aquifer.name)}”` : 'the aquifer'}. The water table is ${down}. ${joined}`;
+  }
+  reservoirText(r) {
+    const t = RESERVOIR_TYPES[r.type], n = connectedNodes(this.doc.underground, r).length;
+    const wells = t.natural ? this.doc.places.filter((p) => { if (!isWell(p)) return false; const w = wellInfo(this.doc, p); return w.aquifer === r && w.reaches; }).length : 0;
+    const area = reservoirArea(r), A = area >= 1e5 ? `${(area / 1e6).toFixed(2)} km²` : `${Math.round(area).toLocaleString('en-US')} m²`;
+    return `Holds <b>${formatVolume(reservoirCapacity(r))}</b> of water (${A} × ${reservoirHeight(r)} m${t.natural ? `, ${Math.round(t.fill * 100)}% of it water in the pores of the ground` : ''}).<br>${t.natural ? `${wells || 'No'} well${wells === 1 ? '' : 's'} drawing from it.` : n ? `${n} pipe end${n > 1 ? 's' : ''} joined.` : 'No pipes joined yet.'}`;
+  }
+  renderReservoirPanel(el, sel) {
+    const find = () => this.doc.reservoirs.find((x) => x.id === sel.id), r = find();
+    if (!r) { this.selection = null; this.renderSelectionPanel(); return; }
+    const t = RESERVOIR_TYPES[r.type];
+    const set = (k, v) => {
+      if (typeof v === 'number' && !Number.isFinite(v)) return;
+      const q = find();
+      if (!q || q[k] === v) return;
+      const before = this.featureSnapshot(), key = `reservoir:${sel.id}:${k}`;
+      const ends = k === 'r' ? this.joinedNodes('reservoir', q) : [];
+      q[k] = v;
+      if (k === 'r') { q.pts = circlePoints(q.cx, q.cy, v); reattach(this.doc.underground, ends, q); }
+      const after = this.featureSnapshot(), top = this.history.undoStack[this.history.undoStack.length - 1];
+      const go = (s) => { this.restoreFeatures(s); this.selection = { kind: 'reservoir', id: sel.id }; };
+      // Dragging a slider makes one undo step
+      if (top?.key === key && performance.now() - top.time < 1500 && !this.history.redoStack.length) { top.redo = () => go(after); top.time = performance.now(); }
+      else this.history.push({ label: 'Edit reservoir', key, time: performance.now(), undo: () => go(before), redo: () => go(after) });
+      this.markChanged();
+      if (k === 'type') this.renderSelectionPanel(); else this.updateLiveInfo(() => this.reservoirText(q));
+    };
+    this.form(el, [
+      { type: 'section', label: t.natural ? 'Aquifer' : 'Underground reservoir' },
+      { type: 'text', key: 'name', label: 'Name (optional)', placeholder: 'e.g. Hilltop Reservoir' },
+      ...(t.natural ? [] : [{ type: 'select', key: 'type', label: 'Type', options: Object.entries(RESERVOIR_TYPES).filter(([, v]) => !v.natural).map(([k, v]) => [k, v.label]) }]),
+      { type: 'range', key: 'depth', label: t.natural ? 'Depth to the water table' : 'Depth to the top', min: 0, max: 80, step: 0.5, unit: ' m', zeroLabel: `default (${t.depth} m)` },
+      { type: 'range', key: 'height', label: t.natural ? 'Thickness' : 'Height', min: 0, max: 60, step: 0.5, unit: ' m', zeroLabel: `default (${t.height} m)` },
+      ...(r.shape === 'circle' ? [{ type: 'range', key: 'r', label: 'Radius', min: 2, max: 1000, step: 1, unit: ' m' }] : []),
+      { type: 'info', html: `<span id="liveInfo">${this.reservoirText(r)}</span>` },
+      { type: 'info', html: t.natural ? 'Drag it to move it. Paint over it to extend it, or erase to cut it back. Wells go down to it from above.' : (r.shape === 'circle' ? 'Drag it to move it; drag the handle on its edge or use the slider to change the radius.' : 'Drag it to move it. Drag a corner handle to reshape it; double-click an edge to add a corner. Select a handle and press <kbd>Delete</kbd> to remove it.') + ' Joined pipes follow.' },
+      ...(t.natural ? [{ type: 'buttons', buttons: [{ label: 'Paint more', cls: 'primary', onClick: () => this.takeAquiferBrush('add') }, { label: 'Erase part', onClick: () => this.takeAquiferBrush('erase') }] }] : []),
+      { type: 'buttons', buttons: [{ label: t.natural ? 'Delete aquifer' : 'Delete reservoir', cls: 'danger', onClick: () => this.deleteSelection() }] },
+    ], { ...r }, set);
   }
   pushSetting(key, before, after) {
     if (before === after) return;
@@ -479,13 +562,19 @@ class App {
     } else if (sel.kind === 'place') {
       const p = this.doc.places.find((x) => x.id === sel.id);
       if (!p) { this.selection = null; return this.renderSelectionPanel(); }
-      const set = (k, v) => { const prev = p[k]; p[k] = v; this.history.push({ label: 'Edit place', undo: () => { p[k] = prev; this.markChanged(); }, redo: () => { p[k] = v; this.markChanged(); } }); this.markChanged(); };
+      const set = (k, v) => { const prev = p[k]; p[k] = v; this.history.push({ label: 'Edit place', undo: () => { p[k] = prev; this.markChanged(); }, redo: () => { p[k] = v; this.markChanged(); } }); this.markChanged(); if (k === 'category') this.renderSelectionPanel(); if (k === 'depth') this.updateLiveInfo(() => this.wellText(p)); };
       this.form(el, [
-        { type: 'section', label: 'Place' },
+        { type: 'section', label: isWell(p) ? 'Well' : 'Place' },
         { type: 'text', key: 'name', label: 'Name', placeholder: 'Place name', autofocus: sel.fresh },
         { type: 'select', key: 'category', label: 'Category', options: PLACE_OPTIONS },
-        { type: 'buttons', buttons: [{ label: 'Delete place', cls: 'danger', onClick: () => this.deleteSelection() }] },
-      ], p, set);
+        ...(isWell(p) ? [
+          { type: 'range', key: 'depth', label: 'Depth', min: 0, max: 200, step: 1, unit: ' m', zeroLabel: 'down to the water' },
+          { type: 'info', html: `<span id="liveInfo">${this.wellText(p)}</span>` },
+        ] : []),
+        { type: 'buttons', buttons: [{ label: isWell(p) ? 'Delete well' : 'Delete place', cls: 'danger', onClick: () => this.deleteSelection() }] },
+      ], isWell(p) ? { ...p, depth: p.depth || 0 } : p, set);
+    } else if (sel.kind === 'reservoir') {
+      this.renderReservoirPanel(el, sel);
     } else if (sel.kind === 'building') {
       const b = this.doc.buildings.find((x) => x.id === sel.id);
       if (!b) { this.selection = null; return this.renderSelectionPanel(); }
@@ -540,7 +629,7 @@ class App {
     this.invalidateTerrain(); this.dirty = true; this.scheduleAutosave();
   }
   contentBounds() {
-    const bs = [this.doc.terrain.bounds(), this.doc.roads.bounds(), this.doc.underground.bounds()].filter(Boolean);
+    const bs = [this.doc.terrain.bounds(), this.doc.roads.bounds(), this.doc.underground.bounds(), ...this.doc.reservoirs.map((r) => bbox(r.pts))].filter(Boolean);
     const pts = [...this.doc.places, ...this.doc.labels];
     if (pts.length) bs.push({ minX: Math.min(...pts.map((p) => p.x)), minY: Math.min(...pts.map((p) => p.y)), maxX: Math.max(...pts.map((p) => p.x)), maxY: Math.max(...pts.map((p) => p.y)) });
     if (!bs.length) return null;
@@ -578,7 +667,7 @@ class App {
     this.updatePointer(e);
     const p = this.pointer;
     p.down = true; p.button = e.button; p.startSx = p.sx; p.startSy = p.sy; p.moved = false;
-    if (e.button === 1 || this.space || this.tool === 'pan' || (e.button === 2 && this.tool !== 'road' && this.tool !== 'underground')) { this.draft = { kind: 'pan', cx: this.view.cx, cy: this.view.cy }; this.canvas.style.cursor = 'grabbing'; return; }
+    if (e.button === 1 || this.space || this.tool === 'pan' || (e.button === 2 && this.tool !== 'road' && !this.drawingPipes())) { this.draft = { kind: 'pan', cx: this.view.cx, cy: this.view.cy }; this.canvas.style.cursor = 'grabbing'; return; }
     if (e.button === 2) { if (this.draft?.kind === 'roadPts') { this.draft.pts.pop(); if (!this.draft.pts.length) this.draft = null; this.dirty = true; } return; }
     const h = this['down_' + this.tool];
     if (h) h.call(this, e);
@@ -611,7 +700,7 @@ class App {
   onDouble(e) {
     this.updatePointer(e);
     if ((this.tool === 'road' || this.tool === 'underground') && this.draft?.kind === 'roadPts') { this.finishRoad(); return; }
-    if (this.tool === 'building' && this.draft?.kind === 'bPoly') { this.finishBuildingPoly(); return; }
+    if (this.draft?.kind === 'bPoly') { this.finishBuildingPoly(); return; }
     if (this.tool === 'select') this.selectDouble();
   }
   onKey(e) {
@@ -628,7 +717,7 @@ class App {
     }
     if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); this.duplicateSelection(); return; }
     if (e.code === 'Space') { if (!this.space) { this.space = true; this.canvas.style.cursor = 'grab'; } e.preventDefault(); return; }
-    if (e.key === 'Escape') { this.draft = null; this.select(null); this.updateHint(); this.dirty = true; return; }
+    if (e.key === 'Escape') { if (['erase', 'aquifer'].includes(this.draft?.kind)) { this.restoreFeatures(this.draft.before); this.invalidateBuildings(); } this.draft = null; this.select(null); this.updateHint(); this.dirty = true; return; }
     if (e.key === 'Enter' && this.draft?.kind === 'roadPts') { this.finishRoad(); return; }
     if (e.key === 'Enter' && this.draft?.kind === 'gridDepth') { this.commitGrid(); return; }
     if (e.key === 'Enter' && this.draft?.kind === 'bPoly') { this.finishBuildingPoly(); return; }
@@ -644,7 +733,7 @@ class App {
   }
   adjustBrush(dir, shift) {
     const ts = this.ts[this.tool];
-    if (!ts) return;
+    if (!ts || (this.tool === 'underground' && !this.paintingAquifer())) return;
     if (shift && this.tool === 'terrain') ts.strength = clamp(+(ts.strength * (dir > 0 ? 1.25 : 0.8)).toFixed(1), 0.5, 40);
     else if ('radius' in ts) ts.radius = clamp(Math.round(ts.radius * (dir > 0 ? 1.2 : 1 / 1.2)), 5, 800);
     prefs.set('ts.' + this.tool, ts);
@@ -666,10 +755,11 @@ class App {
     this.invalidateBuildings(); this.markChanged();
     return result;
   }
-  featureSnapshot() { return { roads: this.doc.roads.toJSON(), underground: this.doc.underground.toJSON(), places: JSON.stringify(this.doc.places), labels: JSON.stringify(this.doc.labels), buildings: JSON.stringify(this.doc.buildings) }; }
+  featureSnapshot() { return { roads: this.doc.roads.toJSON(), underground: this.doc.underground.toJSON(), reservoirs: reservoirsToJSON(this.doc.reservoirs), places: JSON.stringify(this.doc.places), labels: JSON.stringify(this.doc.labels), buildings: JSON.stringify(this.doc.buildings) }; }
   restoreFeatures(s) {
     this.doc.roads = RoadGraph.fromJSON(s.roads);
     if (s.underground) this.doc.underground = RoadGraph.fromJSON(s.underground, PIPE_TYPES);
+    this.doc.reservoirs = reservoirsFromJSON(s.reservoirs);
     this.doc.places = JSON.parse(s.places); this.doc.labels = JSON.parse(s.labels); this.doc.buildings = JSON.parse(s.buildings || '[]');
     this.selection = null;
   }
@@ -714,7 +804,7 @@ class App {
       const tol = Math.max(g.width(e) / 2 + 2, (this.ugView ? 5 : 7) / v.scale);
       if (c && c.d2 < tol * tol) cands.push({ kind, id: e.id, d2: c.d2 });
     }
-    if (!cands.length) return null;
+    if (!cands.length) return this.ugView ? this.hitReservoir(w, only) : null;
     cands.sort((a, b) => a.d2 - b.d2);
     // Clicking the same spot again cycles through overlapping roads or pipes (e.g. a street hidden under an avenue)
     const sel = this.selection;
@@ -724,6 +814,21 @@ class App {
     }
     return { ...cands[0], others: cands.length - 1 };
   }
+  /** The smallest reservoir under a point, so a tank drawn over an aquifer can be picked. */
+  hitReservoir(w, only) {
+    const hits = this.doc.reservoirs.filter((r) => (!only || only.has(r.type)) && insideReservoir(r, w.x, w.y));
+    if (!hits.length) return null;
+    return { kind: 'reservoir', id: hits.reduce((a, b) => (reservoirArea(b) < reservoirArea(a) ? b : a)).id };
+  }
+  /** Buildings and reservoirs are both outlines: corners, or a circle with a centre and radius. */
+  isOutlineSel(sel) { return sel?.kind === 'building' || sel?.kind === 'reservoir'; }
+  outlineList(kind) { return kind === 'reservoir' ? this.doc.reservoirs : this.doc.buildings; }
+  /** Aquifers are reshaped with the brush, so they have no handles. */
+  hasHandles(sel, b) { return !(sel.kind === 'reservoir' && RESERVOIR_TYPES[b.type].natural); }
+  outlineOf(sel) { return this.isOutlineSel(sel) ? this.outlineList(sel.kind).find((x) => x.id === sel.id) : null; }
+  /** Ids of the pipe ends joined to a reservoir or a well. */
+  joinedNodes(kind, f) { const g = this.doc.underground; return (kind === 'reservoir' ? connectedNodes(g, f) : isWell(f) ? wellNodes(g, f) : []).map((n) => n.id); }
+  moveNodesBy(ids, dx, dy) { const g = this.doc.underground; for (const id of ids || []) { const n = g.nodes.get(id); if (n) g.moveNode(id, n.x + dx, n.y + dy); } }
   isLineSel(sel) { return sel?.kind === 'road' || sel?.kind === 'pipe'; }
   graphOf(sel) { return sel?.kind === 'pipe' ? this.doc.underground : this.doc.roads; }
   roadHandles(e, g = this.doc.roads) {
@@ -740,10 +845,11 @@ class App {
       if (sel.handle?.kind === 'pt') { sel.handle = null; this.renderSelectionPanel(); }
       sel.handle = null;
     }
-    if (sel?.kind === 'building') {
-      const b = this.doc.buildings.find((x) => x.id === sel.id);
-      if (b && b.shape === 'circle') { const s = worldToScreen(this.view, b.cx + b.r, b.cy); if (dist2(s.x, s.y, p.sx, p.sy) < 10 * 10) { this.draft = { kind: 'dragRadius', before: this.featureSnapshot() }; sel.handle = { kind: 'radius' }; this.dirty = true; return; } }
-      else if (b) for (let i = 0; i < b.pts.length; i++) { const s = worldToScreen(this.view, b.pts[i].x, b.pts[i].y); if (dist2(s.x, s.y, p.sx, p.sy) < 10 * 10) { this.draft = { kind: 'dragCorner', index: i, before: this.featureSnapshot() }; sel.handle = { kind: 'corner', index: i }; this.dirty = true; return; } }
+    if (this.isOutlineSel(sel)) {
+      const b = this.outlineOf(sel);
+      if (b && !this.hasHandles(sel, b)) { /* nothing to grab */ }
+      else if (b && b.shape === 'circle') { const s = worldToScreen(this.view, b.cx + b.r, b.cy); if (dist2(s.x, s.y, p.sx, p.sy) < 10 * 10) { this.draft = { kind: 'dragRadius', before: this.featureSnapshot(), nodes: this.joinedNodes(sel.kind, b) }; sel.handle = { kind: 'radius' }; this.dirty = true; return; } }
+      else if (b) for (let i = 0; i < b.pts.length; i++) { const s = worldToScreen(this.view, b.pts[i].x, b.pts[i].y); if (dist2(s.x, s.y, p.sx, p.sy) < 10 * 10) { this.draft = { kind: 'dragCorner', index: i, before: this.featureSnapshot(), nodes: this.joinedNodes(sel.kind, b) }; sel.handle = { kind: 'corner', index: i }; this.dirty = true; return; } }
       sel.handle = null;
     }
     const hit = this.hitTest(p.sx, p.sy);
@@ -751,23 +857,24 @@ class App {
     if (!sel || sel.id !== hit.id) { this.select(hit); if (hit.others) this.toast(`${hit.others + 1} ${hit.kind === 'pipe' ? 'pipes' : 'roads'} here – click again to select the next one`); }
     if (hit.kind === 'place' || hit.kind === 'label') {
       const f = (hit.kind === 'place' ? this.doc.places : this.doc.labels).find((x) => x.id === hit.id);
-      this.draft = { kind: 'dragFeature', f, ox: f.x - p.x, oy: f.y - p.y, startX: f.x, startY: f.y };
-    } else if (hit.kind === 'building') {
-      const b = this.doc.buildings.find((x) => x.id === hit.id);
-      this.draft = { kind: 'dragBuilding', b, lastX: p.x, lastY: p.y, before: this.featureSnapshot() };
+      const nodes = hit.kind === 'place' ? this.joinedNodes('place', f) : [];
+      this.draft = { kind: 'dragFeature', f, ox: f.x - p.x, oy: f.y - p.y, startX: f.x, startY: f.y, nodes, before: nodes.length ? this.featureSnapshot() : null };
+    } else if (this.isOutlineSel(hit)) {
+      const b = this.outlineOf(hit);
+      this.draft = { kind: 'dragBuilding', b, lastX: p.x, lastY: p.y, before: this.featureSnapshot(), nodes: this.joinedNodes(hit.kind, b) };
     }
   }
   move_select() {
     const p = this.pointer, d = this.draft;
     if (!p.down) { this.hover = this.hitTest(p.sx, p.sy); this.canvas.style.cursor = this.hover ? 'pointer' : 'default'; return; }
-    if (d?.kind === 'dragFeature') { d.f.x = p.x + d.ox; d.f.y = p.y + d.oy; }
-    else if (d?.kind === 'dragBuilding') { const dx = p.x - d.lastX, dy = p.y - d.lastY; for (const q of d.b.pts) { q.x += dx; q.y += dy; } if (d.b.shape === 'circle') { d.b.cx += dx; d.b.cy += dy; } d.lastX = p.x; d.lastY = p.y; }
-    else if (d?.kind === 'dragRadius') { const b = this.doc.buildings.find((x) => x.id === this.selection.id); if (b) { b.r = Math.max(2, dist(p.x, p.y, b.cx, b.cy)); b.pts = this.circlePts(b.cx, b.cy, b.r); } }
-    else if (d?.kind === 'dragCorner') { const b = this.doc.buildings.find((x) => x.id === this.selection.id); if (b) { b.pts[d.index].x = p.x; b.pts[d.index].y = p.y; } }
+    if (d?.kind === 'dragFeature') { const nx = p.x + d.ox, ny = p.y + d.oy; this.moveNodesBy(d.nodes, nx - d.f.x, ny - d.f.y); d.f.x = nx; d.f.y = ny; }
+    else if (d?.kind === 'dragBuilding') { const dx = p.x - d.lastX, dy = p.y - d.lastY; moveReservoir(d.b, dx, dy); this.moveNodesBy(d.nodes, dx, dy); d.lastX = p.x; d.lastY = p.y; }
+    else if (d?.kind === 'dragRadius') { const b = this.outlineOf(this.selection); if (b) { b.r = Math.max(2, dist(p.x, p.y, b.cx, b.cy)); b.pts = this.circlePts(b.cx, b.cy, b.r); } }
+    else if (d?.kind === 'dragCorner') { const b = this.outlineOf(this.selection); if (b) { b.pts[d.index].x = p.x; b.pts[d.index].y = p.y; } }
     else if (d?.kind === 'dragHandle') {
       const g = this.graphOf(this.selection), e = g.edges.get(this.selection.id);
       if (!e) return;
-      if (d.handle.kind === 'node') { const t = g.snapTargetForNode(d.handle.id, p.x, p.y, 12 / this.view.scale + 4); d.snapTarget = t; g.moveNode(d.handle.id, t ? t.x : p.x, t ? t.y : p.y); }
+      if (d.handle.kind === 'node') { const reach = 12 / this.view.scale + 4; let t = g.snapTargetForNode(d.handle.id, p.x, p.y, reach); const water = this.selection.kind === 'pipe' ? snapToWater(this.doc, g.layerOf(e), p.x, p.y, reach) : null; if (water && (!t || water.d2 < dist2(t.x, t.y, p.x, p.y))) t = null; d.snapTarget = t; d.tankSnap = t ? null : water; const to = t || water || p; g.moveNode(d.handle.id, to.x, to.y); }
       else { e.pts[d.handle.index].x = p.x; e.pts[d.handle.index].y = p.y; g.version++; }
       d.handle.x = p.x; d.handle.y = p.y;
     }
@@ -776,7 +883,8 @@ class App {
     const d = this.draft, p = this.pointer;
     if (d?.kind === 'dragFeature' && p.moved) {
       const f = d.f, from = { x: d.startX, y: d.startY }, to = { x: f.x, y: f.y };
-      this.history.push({ label: 'Move', undo: () => { f.x = from.x; f.y = from.y; this.markChanged(); }, redo: () => { f.x = to.x; f.y = to.y; this.markChanged(); } });
+      if (d.before) { const before = d.before, after = this.featureSnapshot(); this.history.push({ label: 'Move', undo: () => this.restoreFeatures(before), redo: () => this.restoreFeatures(after) }); }
+      else this.history.push({ label: 'Move', undo: () => { f.x = from.x; f.y = from.y; this.markChanged(); }, redo: () => { f.x = to.x; f.y = to.y; this.markChanged(); } });
       this.markChanged();
     } else if ((d?.kind === 'dragHandle' || d?.kind === 'dragBuilding' || d?.kind === 'dragCorner' || d?.kind === 'dragRadius') && p.moved) {
       let sel = this.selection;
@@ -789,8 +897,9 @@ class App {
           this.toast(kind === 'pipe' ? 'Pipes connected' : 'Roads connected');
         }
       }
-      const after = this.featureSnapshot(), before = d.before;
-      this.history.push({ label: d.kind === 'dragHandle' ? (this.selection?.kind === 'pipe' ? (d.snapTarget ? 'Connect pipes' : 'Reshape pipe') : d.snapTarget ? 'Connect roads' : 'Reshape road') : d.kind === 'dragBuilding' ? 'Move building' : d.kind === 'dragRadius' ? 'Resize building' : 'Reshape building', undo: () => this.restoreFeatures(before), redo: () => this.restoreFeatures(after) });
+      if (sel?.kind === 'reservoir' && d.kind !== 'dragBuilding') reattach(this.doc.underground, d.nodes || [], this.outlineOf(sel));
+      const after = this.featureSnapshot(), before = d.before, what = sel?.kind === 'reservoir' ? 'reservoir' : 'building';
+      this.history.push({ label: d.kind === 'dragHandle' ? (this.selection?.kind === 'pipe' ? (d.snapTarget ? 'Connect pipes' : 'Reshape pipe') : d.snapTarget ? 'Connect roads' : 'Reshape road') : `${d.kind === 'dragBuilding' ? 'Move' : d.kind === 'dragRadius' ? 'Resize' : 'Reshape'} ${what}`, undo: () => this.restoreFeatures(before), redo: () => this.restoreFeatures(after) });
       this.selection = sel; this.renderSelectionPanel();
       this.invalidateBuildings(); this.markChanged();
     }
@@ -810,9 +919,9 @@ class App {
   }
   selectDouble() {
     const sel = this.selection, p = this.pointer;
-    if (sel?.kind === 'building') {
-      const b = this.doc.buildings.find((x) => x.id === sel.id);
-      if (!b || b.shape === 'circle') return;
+    if (this.isOutlineSel(sel)) {
+      const b = this.outlineOf(sel);
+      if (!b || b.shape === 'circle' || !this.hasHandles(sel, b)) return;
       const ring = [...b.pts, b.pts[0]];
       const c = closestOnPolyline(p.x, p.y, ring);
       if (!c || c.d2 > (10 / this.view.scale) ** 2) return;
@@ -845,6 +954,15 @@ class App {
       if (sel.handle?.kind === 'pt') { this.withFeatureHistory('Delete point', () => e.pts.splice(sel.handle.index, 1)); this.selection = { kind: 'pipe', id: sel.id }; this.renderSelectionPanel(); return; }
       this.withFeatureHistory('Delete pipe', () => this.doc.underground.removeEdge(sel.id));
       this.select(null);
+    } else if (sel.kind === 'reservoir') {
+      const r = this.outlineOf(sel);
+      if (!r) return;
+      if (sel.handle?.kind === 'corner' && r.shape !== 'circle' && r.pts.length > 3) {
+        const ends = this.joinedNodes('reservoir', r);
+        this.withFeatureHistory('Delete corner', () => { r.pts.splice(sel.handle.index, 1); reattach(this.doc.underground, ends, r); });
+        this.selection = { kind: 'reservoir', id: sel.id }; this.renderSelectionPanel(); return;
+      }
+      this.withFeatureHistory('Delete reservoir', () => { this.doc.reservoirs = this.doc.reservoirs.filter((x) => x.id !== sel.id); }); this.select(null); this.renderMapPanel();
     } else if (sel.kind === 'building') {
       const b = this.doc.buildings.find((x) => x.id === sel.id);
       if (!b) return;
@@ -856,13 +974,14 @@ class App {
   duplicateSelection() {
     const sel = this.selection;
     if (!sel || this.isLineSel(sel)) return;
-    if (sel.kind === 'building') {
-      const b = this.doc.buildings.find((x) => x.id === sel.id);
+    if (this.isOutlineSel(sel)) {
+      const b = this.outlineOf(sel);
       if (!b) return;
       const off = 30 / this.view.scale;
-      const copy = { ...b, id: uid('b'), pts: b.pts.map((q) => ({ x: q.x + off, y: q.y + off })), ...(b.shape === 'circle' ? { cx: b.cx + off, cy: b.cy + off } : {}) };
-      this.withFeatureHistory('Duplicate', () => this.doc.buildings.push(copy));
-      this.select({ kind: 'building', id: copy.id });
+      const copy = { ...structuredClone(b), id: uid('b') };
+      moveReservoir(copy, off, off);
+      this.withFeatureHistory('Duplicate', () => this.outlineList(sel.kind).push(copy));
+      this.select({ kind: sel.kind, id: copy.id });
       return;
     }
     const arr = sel.kind === 'place' ? this.doc.places : this.doc.labels;
@@ -905,8 +1024,14 @@ class App {
     const L = dist(best.a.x, best.a.y, best.b.x, best.b.y) || 1;
     return { x: (best.b.x - best.a.x) / L, y: (best.b.y - best.a.y) / L };
   }
+  /** What the rectangle, circle and polygon drawing makes: a building, or a reservoir with the Underground tool. */
+  outlineCtx() {
+    if (this.tool === 'underground') return { mode: this.ts.underground.tankShape, align: true, commit: (pts, extra) => this.commitReservoir(pts, extra) };
+    const ts = this.ts.building;
+    return { mode: ts.mode, align: ts.align, commit: (pts, extra) => this.commitBuilding(pts, extra) };
+  }
   down_building() {
-    const p = this.pointer, ts = this.ts.building;
+    const p = this.pointer, ts = this.outlineCtx();
     if (ts.mode === 'poly') {
       if (this.draft?.kind === 'bPoly') {
         const first = this.draft.pts[0];
@@ -930,19 +1055,14 @@ class App {
     const P = (s, t) => ({ x: d.start.x + u.x * s + v.x * t, y: d.start.y + u.y * s + v.y * t });
     return [P(0, 0), P(a, 0), P(a, b), P(0, b)];
   }
-  circlePts(cx, cy, r) {
-    const n = Math.max(16, Math.min(72, Math.round(r * 1.5)));
-    const pts = [];
-    for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r }); }
-    return pts;
-  }
+  circlePts(cx, cy, r) { return circlePoints(cx, cy, r); }
   up_building() {
     const d = this.draft, p = this.pointer;
     if (d?.kind === 'bCircle') {
       this.draft = null;
       const r = dist(p.x, p.y, d.cx, d.cy);
       if (!p.moved || r < 2) return;
-      this.commitBuilding(this.circlePts(d.cx, d.cy, r), { shape: 'circle', cx: d.cx, cy: d.cy, r });
+      this.outlineCtx().commit(this.circlePts(d.cx, d.cy, r), { shape: 'circle', cx: d.cx, cy: d.cy, r });
       return;
     }
     if (d?.kind !== 'bRect') return;
@@ -950,12 +1070,12 @@ class App {
     if (!p.moved) return;
     const pts = this.rectCorners(d);
     if (Math.abs(polygonArea(pts)) < 4) return;
-    this.commitBuilding(pts);
+    this.outlineCtx().commit(pts);
   }
   finishBuildingPoly() {
     const d = this.draft;
     this.draft = null; this.updateHint();
-    if (d?.kind === 'bPoly' && d.pts.length >= 3 && Math.abs(polygonArea(d.pts)) >= 4) this.commitBuilding(d.pts);
+    if (d?.kind === 'bPoly' && d.pts.length >= 3 && Math.abs(polygonArea(d.pts)) >= 4) this.outlineCtx().commit(d.pts);
     this.dirty = true;
   }
   commitBuilding(pts, extra = {}) {
@@ -964,6 +1084,59 @@ class App {
     const b = { id: uid('b'), pts: pts.map((q) => ({ x: q.x, y: q.y })), h: ts.levels || 1, name: ts.name || '', manual: true, ...extra };
     this.withFeatureHistory('Add building', () => this.doc.buildings.push(b));
     this.select({ kind: 'building', id: b.id, fresh: false });
+  }
+  // ---------- Tools: aquifer brush ----------
+  /** True while the Underground tool paints aquifers: natural water gets a brush, built tanks get shapes. */
+  paintingAquifer() { const ts = this.ts.underground; return this.tool === 'underground' && ts.mode === 'tank' && !!RESERVOIR_TYPES[ts.tank]?.natural; }
+  takeAquiferBrush(brush) {
+    Object.assign(this.ts.underground, { mode: 'tank', tank: 'aquifer', brush }); prefs.set('ts.underground', this.ts.underground);
+    this.setTool('underground');
+  }
+  down_aquifer() {
+    const ts = this.ts.underground, p = this.pointer;
+    if (ts.brush !== 'erase') this.showAllIfHidden('aquifer');
+    this.selection = null; this.renderSelectionPanel();
+    this.draft = { kind: 'aquifer', before: this.featureSnapshot(), stroke: new AquiferStroke(this.doc, { erase: ts.brush === 'erase', props: { name: ts.tankName || '', depth: ts.tankDepth || 0, height: ts.tankHeight || 0 } }) };
+    this.draft.stroke.to(p.x, p.y, ts.radius);
+  }
+  move_aquifer() {
+    const p = this.pointer, d = this.draft;
+    if (p.down && d?.kind === 'aquifer') d.stroke.to(p.x, p.y, this.ts.underground.radius);
+  }
+  up_aquifer() {
+    const d = this.draft; this.draft = null;
+    if (d?.kind !== 'aquifer') return;
+    if (!d.stroke.changed) { this.restoreFeatures(d.before); if (d.stroke.erase) this.toast('No aquifer here to erase'); return; }
+    const after = this.featureSnapshot(), main = d.stroke.parts[0];
+    this.history.push({ label: d.stroke.erase ? 'Trim aquifer' : 'Paint aquifer', undo: () => this.restoreFeatures(d.before), redo: () => this.restoreFeatures(after) });
+    this.markChanged();
+    this.select(main ? { kind: 'reservoir', id: main.id } : null);
+    this.renderMapPanel();
+  }
+  commitReservoir(pts, extra = {}) {
+    const ts = this.ts.underground;
+    if (polygonArea(pts) < 0) pts = pts.slice().reverse();
+    const r = { id: uid('r'), type: ts.tank, name: ts.tankName || '', pts: pts.map((q) => ({ x: q.x, y: q.y })), depth: ts.tankDepth || 0, height: ts.tankHeight || 0, ...extra };
+    this.withFeatureHistory('Add reservoir', () => this.doc.reservoirs.push(r));
+    this.showAllIfHidden(r.type);
+    this.select({ kind: 'reservoir', id: r.id });
+    this.renderMapPanel();
+  }
+  digWell() {
+    if (this.pointer.moved) return;
+    const ts = this.ts.underground, p = this.pointer;
+    const f = { id: uid('p'), x: p.x, y: p.y, name: ts.wellName || '', category: 'well', ...(ts.wellDepth ? { depth: ts.wellDepth } : {}) };
+    this.withFeatureHistory('Add well', () => this.doc.places.push(f));
+    this.showAllIfHidden('water');
+    this.select({ kind: 'place', id: f.id });
+    this.renderMapPanel();
+  }
+  /** When the Show filter would hide something just drawn, switch it back to All. */
+  showAllIfHidden(type) {
+    const only = this.ugOnly();
+    if (!only || only.has(type)) return;
+    this.ts.underground.show = 'all'; prefs.set('ts.underground', this.ts.underground);
+    if (this.tool === 'underground') this.renderToolSettings();
   }
   buildingCentroid(b) { let x = 0, y = 0; for (const q of b.pts) { x += q.x; y += q.y; } return { x: x / b.pts.length, y: y / b.pts.length }; }
 
@@ -977,7 +1150,10 @@ class App {
   snapPoint(x, y) {
     const { ts, g, layer } = this.lineCtx();
     if (!ts.snap) return { x, y };
-    const near = g.nearest(x, y, 12 / this.view.scale + 4, null, layer);
+    const reach = 12 / this.view.scale + 4;
+    const near = g.nearest(x, y, reach, null, layer);
+    const water = this.tool === 'underground' ? snapToWaterFirst(this.doc, layer, x, y, reach, near) : null;
+    if (water) return { x: water.x, y: water.y, snapped: true, pin: true };
     return near ? { x: near.x, y: near.y, snapped: true } : { x, y };
   }
   down_road() {
@@ -986,11 +1162,11 @@ class App {
       const s = this.snapPoint(p.x, p.y);
       const last = this.draft.pts[this.draft.pts.length - 1];
       if (dist(s.x, s.y, last.x, last.y) < 2 / this.view.scale) { this.finishRoad(); return; }
-      this.draft.pts.push({ x: s.x, y: s.y });
+      this.draft.pts.push({ x: s.x, y: s.y, pin: s.pin });
       return;
     }
     const s = this.snapPoint(p.x, p.y);
-    this.draft = { kind: 'roadStart', pts: [{ x: s.x, y: s.y }] };
+    this.draft = { kind: 'roadStart', pts: [{ x: s.x, y: s.y, pin: s.pin }] };
   }
   move_road() {
     const p = this.pointer, d = this.draft;
@@ -1006,7 +1182,7 @@ class App {
     if (!d) return;
     if (d.kind === 'roadFree') {
       const s = this.snapPoint(p.x, p.y);
-      d.pts.push({ x: s.x, y: s.y });
+      d.pts.push({ x: s.x, y: s.y, pin: s.pin });
       this.commitRoad(d.pts, true);
       this.draft = null; this.updateHint();
     } else if (d.kind === 'roadStart') { d.kind = 'roadPts'; d.hint = 'Click to add points. Double-click or Enter to finish, Backspace removes the last point.'; this.updateHint(); }
@@ -1016,9 +1192,11 @@ class App {
     if (d?.kind === 'roadPts' && d.pts.length >= 2) this.commitRoad(d.pts, false);
     this.draft = null; this.updateHint(); this.dirty = true;
   }
-  down_underground() { this.down_road(); }
-  move_underground() { this.move_road(); }
-  up_underground() { this.up_road(); }
+  /** True while the Underground tool draws pipes (not reservoirs or wells). */
+  drawingPipes() { return this.tool === 'underground' && !['tank', 'well'].includes(this.ts.underground.mode); }
+  down_underground() { if (this.paintingAquifer()) this.down_aquifer(); else if (this.drawingPipes()) this.down_road(); else if (this.ts.underground.mode === 'tank') this.down_building(); }
+  move_underground() { if (this.paintingAquifer()) this.move_aquifer(); else if (this.drawingPipes()) this.move_road(); else if (this.ts.underground.mode === 'tank') this.move_building(); }
+  up_underground() { if (this.paintingAquifer()) this.up_aquifer(); else if (this.drawingPipes()) this.up_road(); else if (this.ts.underground.mode === 'tank') this.up_building(); else this.digWell(); }
   commitRoad(pts, freehand) {
     const ts = this.lineCtx().ts;
     const tol = freehand ? Math.max(2, 4 / this.view.scale) : 0;
@@ -1029,7 +1207,7 @@ class App {
       points = sm;
     }
     if (this.tool === 'underground') {
-      const made = this.withFeatureHistory('Draw pipe', () => { const g = this.doc.underground; return g.addRoad(points, { type: ts.type, name: ts.name, depth: ts.depth || 0 }, { snap: ts.snap ? 12 / this.view.scale + 4 : 0.5 }).filter((e) => g.edges.has(e.id)); });
+      const made = this.withFeatureHistory('Draw pipe', () => { const g = this.doc.underground; return g.addRoad(points, { type: ts.type, name: ts.name, depth: ts.depth || 0 }, { snap: ts.snap ? 12 / this.view.scale + 4 : 0.5, pinStart: points[0].pin, pinEnd: points[points.length - 1].pin }).filter((e) => g.edges.has(e.id)); });
       if (made.length) this.select({ kind: 'pipe', id: made[0].id });
       this.renderMapPanel();
       return;
@@ -1157,19 +1335,30 @@ class App {
 
   down_eraser() {
     const p = this.pointer;
-    this.draft = { kind: 'erase', before: this.featureSnapshot(), changed: false, last: { x: p.x, y: p.y } };
-    this.eraseAt(p.x, p.y);
+    this.draft = { kind: 'erase', before: this.featureSnapshot(), changed: false, last: { x: p.x, y: p.y }, trim: new AquiferStroke(this.doc, { erase: true }) };
+    this.eraseAt(p.x, p.y); this.trimAquifers();
   }
   move_eraser() {
     const p = this.pointer, d = this.draft;
     if (!p.down || d?.kind !== 'erase') return;
     this.strokeAlong(d.last, p, Math.max(2, this.ts.eraser.radius * 0.4), (x, y) => this.eraseAt(x, y));
+    this.trimAquifers();
     d.last = { x: p.x, y: p.y };
+  }
+  /** The eraser cuts aquifers back like a brush, unless the Show filter hides them. */
+  trimAquifers() {
+    const ts = this.ts.eraser, d = this.draft, p = this.pointer, only = this.ugOnly();
+    if (ts.aquifers && this.ugView && (!only || only.has('aquifer')) && d.trim.to(p.x, p.y, ts.radius)) { d.changed = true; this.dirty = true; }
   }
   eraseAt(x, y) {
     const ts = this.ts.eraser, d = this.draft, r = ts.radius;
     if (ts.roads && !this.ugView && this.doc.roads.eraseCircle(x, y, r)) d.changed = true;
     if (ts.pipes && this.ugView && this.doc.underground.eraseCircle(x, y, r)) d.changed = true;
+    if (ts.reservoirs && this.ugView) {
+      const n = this.doc.reservoirs.length, only = this.ugOnly();
+      this.doc.reservoirs = this.doc.reservoirs.filter((q) => RESERVOIR_TYPES[q.type].natural || (only && !only.has(q.type)) || (wallDistance2(q, x, y) > r * r && !insideReservoir(q, x, y)));
+      if (this.doc.reservoirs.length !== n) d.changed = true;
+    }
     if (ts.places) { const n = this.doc.places.length; this.doc.places = this.doc.places.filter((p) => dist2(p.x, p.y, x, y) > r * r); if (this.doc.places.length !== n) d.changed = true; }
     if (ts.labels) { const n = this.doc.labels.length; this.doc.labels = this.doc.labels.filter((p) => dist2(p.x, p.y, x, y) > r * r); if (this.doc.labels.length !== n) d.changed = true; }
     if (ts.buildings) { const n = this.doc.buildings.length; this.doc.buildings = this.doc.buildings.filter((b) => !b.pts.some((q) => dist2(q.x, q.y, x, y) <= r * r) && !pointInPolygon(x, y, b.pts)); if (this.doc.buildings.length !== n) d.changed = true; }
@@ -1313,11 +1502,12 @@ class App {
       }
     } else if (sel?.kind === 'place') { const f = this.doc.places.find((x) => x.id === sel.id); if (f) painter.circle(f.x, f.y, 14, { stroke: acc, px: 2 }); }
     else if (sel?.kind === 'label') { const f = this.doc.labels.find((x) => x.id === sel.id); if (f) painter.circle(f.x, f.y, 6, { stroke: acc, px: 2 }); }
-    else if (sel?.kind === 'building') {
-      const b = this.doc.buildings.find((x) => x.id === sel.id);
+    else if (this.isOutlineSel(sel)) {
+      const b = this.outlineOf(sel);
       if (b) {
-        painter.strokePolys([b.pts], { color: acc, width: 0, px: 2, closed: true, alpha: 0.9 });
-        if (b.shape === 'circle') { painter.circle(b.cx, b.cy, 3, { fill: acc }); painter.circle(b.cx + b.r, b.cy, sel.handle?.kind === 'radius' ? 6 : 4.5, { fill: sel.handle?.kind === 'radius' ? acc : '#fff', stroke: acc, px: 2 }); }
+        painter.strokePolys(sel.kind === 'reservoir' ? reservoirRings(b) : [b.pts], { color: acc, width: 0, px: 2, closed: true, alpha: 0.9 });
+        if (!this.hasHandles(sel, b)) { /* reshaped with the brush */ }
+        else if (b.shape === 'circle') { painter.circle(b.cx, b.cy, 3, { fill: acc }); painter.circle(b.cx + b.r, b.cy, sel.handle?.kind === 'radius' ? 6 : 4.5, { fill: sel.handle?.kind === 'radius' ? acc : '#fff', stroke: acc, px: 2 }); }
         else b.pts.forEach((q, i) => { const active = sel.handle?.kind === 'corner' && sel.handle.index === i; painter.circle(q.x, q.y, active ? 6 : 4.5, { fill: active ? acc : '#fff', stroke: acc, px: 2 }); });
       }
     }
@@ -1326,7 +1516,7 @@ class App {
       painter.circle(n.x, n.y, r * v.scale, { stroke: acc, px: 2 });
       painter.circle(n.x, n.y, 4, { fill: acc });
     }
-    if (this.tool === 'building' && d) {
+    if (d && ['bRect', 'bCircle', 'bPoly'].includes(d.kind)) {
       let pts = null;
       if (d.kind === 'bRect' && p.down) pts = this.rectCorners(d);
       if (d.kind === 'bCircle' && p.down) { const r = dist(p.x, p.y, d.cx, d.cy); if (r >= 2) pts = this.circlePts(d.cx, d.cy, r); }
@@ -1337,24 +1527,25 @@ class App {
         if (d.kind === 'bPoly') for (const q of d.pts) painter.circle(q.x, q.y, 3.5, { fill: '#fff', stroke: acc, px: 1.5 });
       }
     }
+    if (d?.kind === 'dragHandle' && d.tankSnap) painter.circle(d.tankSnap.x, d.tankSnap.y, 9, { stroke: acc, px: 2.5 });
     if (d?.kind === 'dragHandle' && d.snapTarget) painter.circle(d.snapTarget.x, d.snapTarget.y, 9, { stroke: acc, px: 2.5 });
     // hover
     if (this.tool === 'select' && this.hover && !p.down && (!sel || sel.id !== this.hover.id)) {
       if (this.isLineSel(this.hover)) { const hg = this.graphOf(this.hover), e = hg.edges.get(this.hover.id); if (e) painter.strokePolys([this.hover.kind === 'pipe' ? pipeDrawGeometry(hg, e, v.scale) : roadGeometry(hg, e)], { color: acc, width: hg.width(e) + 4 / v.scale, minPx: 4, alpha: 0.18 }); }
-      if (this.hover.kind === 'building') { const b = this.doc.buildings.find((x) => x.id === this.hover.id); if (b) painter.fillPolys([b.pts], acc, { alpha: 0.15 }); }
+      if (this.isOutlineSel(this.hover)) { const b = this.outlineOf(this.hover); if (b) painter.fillPolys(this.hover.kind === 'reservoir' ? reservoirRings(b) : [b.pts], acc, { alpha: 0.15 }); }
     }
     // brushes
-    if (['paint', 'terrain', 'eraser'].includes(this.tool)) {
-      const ts = this.ts[this.tool];
+    if (['paint', 'terrain', 'eraser'].includes(this.tool) || this.paintingAquifer()) {
+      const ts = this.ts[this.tool], erasing = this.tool === 'eraser' || (this.tool === 'underground' && ts.brush === 'erase');
       const r = ts.radius * v.scale;
       const s = worldToScreen(v, p.x, p.y);
       ctx.beginPath(); ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
-      ctx.strokeStyle = this.tool === 'eraser' ? '#d9534f' : acc; ctx.lineWidth = 1.5; ctx.setLineDash([]); ctx.stroke();
-      ctx.fillStyle = this.tool === 'eraser' ? 'rgba(217,83,79,0.08)' : 'rgba(31,122,224,0.08)'; ctx.fill();
+      ctx.strokeStyle = erasing ? '#d9534f' : acc; ctx.lineWidth = 1.5; ctx.setLineDash([]); ctx.stroke();
+      ctx.fillStyle = erasing ? 'rgba(217,83,79,0.08)' : 'rgba(31,122,224,0.08)'; ctx.fill();
       if (this.tool === 'terrain' && ts.hardness < 1) { ctx.beginPath(); ctx.arc(s.x, s.y, r * ts.hardness, 0, Math.PI * 2); ctx.setLineDash([4, 4]); ctx.strokeStyle = acc; ctx.globalAlpha = 0.6; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1; }
     }
     // road draft
-    if (this.tool === 'road' || this.tool === 'underground') {
+    if (this.tool === 'road' || this.drawingPipes()) {
       const ts = this.lineCtx().ts, pipe = this.tool === 'underground';
       const w = pipe ? Math.max(PIPE_TYPES[ts.type].width, PIPE_TYPES[ts.type].px / v.scale) : ROAD_TYPES[ts.type].width;
       if (d && (d.kind === 'roadPts' || d.kind === 'roadFree' || d.kind === 'roadStart')) {
@@ -1389,7 +1580,7 @@ class App {
     $('scaleBar').style.width = nice * v.scale + 'px';
     $('scaleText').textContent = nice >= 1000 ? nice / 1000 + ' km' : nice + ' m';
     $('statusInfo').textContent = `${this.doc.roads.edges.size} roads · ${this.buildings.length} buildings · zoom ${v.scale.toFixed(2)} px/m`;
-    const stats = { stRoads: this.doc.roads.edges.size, stBuildings: this.buildings.length + this.doc.buildings.length, stPlaces: this.doc.places.length, stLabels: this.doc.labels.length, stPipes: this.doc.underground.edges.size, stTiles: this.doc.terrain.tiles.size };
+    const stats = { stRoads: this.doc.roads.edges.size, stBuildings: this.buildings.length + this.doc.buildings.length, stPlaces: this.doc.places.length, stLabels: this.doc.labels.length, stPipes: this.doc.underground.edges.size, stTanks: this.doc.reservoirs.length, stTiles: this.doc.terrain.tiles.size };
     for (const [id, val] of Object.entries(stats)) { const el = $(id); if (el && el.textContent !== String(val)) el.textContent = val; }
   }
 
@@ -1399,16 +1590,16 @@ class App {
     this.ugView = !!on;
     const b = $('btnUnderground');
     b.classList.toggle('active', this.ugView); b.setAttribute('aria-pressed', String(this.ugView));
-    if (!this.ugView && this.selection?.kind === 'pipe') this.select(null);
+    if (!this.ugView && ['pipe', 'reservoir'].includes(this.selection?.kind)) this.select(null);
     if (this.ugView && (this.selection?.kind === 'road' || this.selection?.kind === 'building')) this.select(null);
     this.hover = null;
     this.view3d?.setUnderground(this.ugView);
     this.dirty = true;
   }
-  /** Pipe types shown by the underground view's Show filter, or null for all. */
+  /** Pipe and reservoir types shown by the underground view's Show filter, or null for all. */
   ugOnly() {
     const show = this.ts.underground.show;
-    return show === 'water' ? new Set(['water', 'aqueduct']) : show === 'sewer' ? new Set(['sewer']) : show === 'storm' ? new Set(['storm', 'culvert']) : null;
+    return show === 'water' ? new Set(['water', 'aqueduct', 'drinking', 'cistern', 'aquifer']) : show === 'sewer' ? new Set(['sewer']) : show === 'storm' ? new Set(['storm', 'culvert', 'stormtank']) : null;
   }
   /** Sewer outlet: the sewage plant if the map has one, else the lowest sewer node by the water. */
   sewerOutlet(addPlant) {
@@ -1419,13 +1610,6 @@ class App {
     const node = lowestNode(g, T, 'sewer', shore.length ? shore : null);
     if (node && addPlant) { this.doc.places.push({ id: uid('p'), x: node.x, y: node.y, name: 'Sewage works', category: 'sewage' }); return { node, added: true }; }
     return { node, added: false };
-  }
-  stormOutlets() {
-    const g = this.doc.underground, T = this.doc.terrain;
-    const outs = waterOutlets(g, T, this.doc.roads, 'storm');
-    if (outs.length) return outs;
-    const lo = lowestNode(g, T, 'storm');
-    return lo ? [lo.id] : [];
   }
   layNetworks() {
     const ts = this.ts.underground;
@@ -1438,8 +1622,8 @@ class App {
       const g = this.doc.underground, T = this.doc.terrain;
       n = layUnderStreets(this.doc.roads, g, kinds);
       if (kinds.includes('sewer')) { const o = this.sewerOutlet(true); if (o.added) added.push('a sewage treatment plant'); if (o.node) orientFlow(g, T, 'sewer', [o.node.id]); }
-      if (kinds.includes('storm')) orientFlow(g, T, 'storm', this.stormOutlets());
-      if (kinds.includes('water') && !this.doc.places.some((p) => ['waterworks', 'watertower', 'reservoir'].includes(p.category))) {
+      if (kinds.includes('storm')) orientFlow(g, T, 'storm', stormOutlets(this.doc));
+      if (kinds.includes('water') && !hasWaterSource(this.doc)) {
         const hi = highestNode(g, T, 'water');
         if (hi) { this.doc.places.push({ id: uid('p'), x: hi.x, y: hi.y, name: 'Water tower', category: 'watertower' }); added.push('a water tower'); }
       }
@@ -1457,7 +1641,7 @@ class App {
     this.withFeatureHistory('Set flow', () => {
       const o = this.sewerOutlet(false);
       if (o.node) reversed += orientFlow(g, T, 'sewer', [o.node.id]);
-      reversed += orientFlow(g, T, 'storm', this.stormOutlets());
+      reversed += orientFlow(g, T, 'storm', stormOutlets(this.doc));
       reversed += orientFlow(g, T, 'water', []); // aqueducts: simply downhill
     });
     this.toast(reversed ? `Reversed ${reversed} pipe${reversed > 1 ? 's' : ''}` : 'All pipes already flow the right way');
@@ -1484,7 +1668,7 @@ class App {
       if (!this.view3d) {
         this._3dLoading = true;
         this.status('Loading 3D view…');
-        try { const { View3D } = await import('./view3d.js?v=2.6.1'); this.view3d = new View3D($('canvasWrap')); }
+        try { const { View3D } = await import('./view3d.js?v=2.7.0'); this.view3d = new View3D($('canvasWrap')); }
         catch (e) { console.error(e); this.toast('The 3D view is not available in this browser: ' + (e.message || e)); return; }
         finally { this._3dLoading = false; }
       }
@@ -1595,6 +1779,7 @@ class App {
   }
 }
 
+const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 function fmt(v, f) {
   if (f.zeroLabel && !v) return f.zeroLabel;
   if (f.time) { const h = Math.floor(v), m = Math.round((v - h) * 60); return `${h}:${String(m).padStart(2, '0')}`; }

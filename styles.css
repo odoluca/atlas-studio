@@ -52,6 +52,7 @@ h3.sec:first-child { margin-top: 0; }
 .field.check input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
 .seg { display: flex; flex-wrap: wrap; gap: 4px; }
 .seg button { flex: 1 1 calc(33.333% - 4px); min-width: 0; border: 1px solid var(--line); border-radius: 7px; background: #fff; padding: 6px 4px; cursor: pointer; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seg.fit button { flex: 1 1 auto; } /* as wide as each label needs */
 .seg button:hover { background: var(--bg); }
 .seg button.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }

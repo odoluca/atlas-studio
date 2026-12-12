@@ -1,5 +1,5 @@
 // Road network as a planar graph: nodes (junctions/ends) and edges (polylines between nodes).
-import { closestOnSegment, closestOnPolyline, segmentIntersection, dist, dist2, simplify, uid, SpatialHash, bbox, chaikin, polylineLength, pointAlong } from './geom.js?v=2.6.1';
+import { closestOnSegment, closestOnPolyline, segmentIntersection, dist, dist2, simplify, uid, SpatialHash, bbox, chaikin, polylineLength, pointAlong } from './geom.js?v=2.7.0';
 
 export const ROAD_TYPES = {
   path:    { label: 'Path',     width: 3,  rank: 0, zoned: false },
@@ -107,10 +107,11 @@ export class RoadGraph {
 
   /**
    * Add a road polyline. Endpoints snap to nearby nodes/edges; crossings with existing edges create junctions.
+   * opts.pinStart / opts.pinEnd: that end has its place already (a reservoir or well) and joins only what is right there.
    * Returns array of created edges.
    */
   addRoad(points, props = {}, opts = {}) {
-    const snap = opts.snap ?? 12;
+    const snap = opts.snap ?? 12, snapA = opts.pinStart ? 0.5 : snap, snapB = opts.pinEnd ? 0.5 : snap;
     let pts = points.map((p) => ({ x: p.x, y: p.y }));
     if (opts.simplify) pts = simplify(pts, opts.simplify);
     // Remove near-duplicate consecutive points
@@ -118,12 +119,12 @@ export class RoadGraph {
     if (pts.length < 2) return [];
 
     const layer = this.layerOfType(props.type);
-    const start = this._attach(pts[0].x, pts[0].y, snap, layer);
+    const start = this._attach(pts[0].x, pts[0].y, snapA, layer);
     pts[0] = { x: start.x, y: start.y };
-    const endNear = this.nearest(pts[pts.length - 1].x, pts[pts.length - 1].y, snap);
+    const endNear = this.nearest(pts[pts.length - 1].x, pts[pts.length - 1].y, snapB);
     let end;
     if (endNear && endNear.kind === 'node' && endNear.id === start.id && pts.length < 3) return [];
-    end = this._attach(pts[pts.length - 1].x, pts[pts.length - 1].y, snap, layer);
+    end = this._attach(pts[pts.length - 1].x, pts[pts.length - 1].y, snapB, layer);
     pts[pts.length - 1] = { x: end.x, y: end.y };
 
     // Existing nodes lying on the new road become junctions.

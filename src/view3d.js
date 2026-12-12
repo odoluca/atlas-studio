@@ -5,11 +5,12 @@
 // Loaded on demand the first time the 3D view opens. View only: editing stays in 2D.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.6.1';
-import { CanvasPainter, renderTerrain, renderRoads, FONT } from './render.js?v=2.6.1';
-import { terrainGrid, skirtArrays, buildingArrays, treePoints, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y, roadRibbons, streetLabelAnchors, SERVICE_BUILDINGS, matchServiceBuildings, roofSignFrame, buildingTop } from './scene3d.js?v=2.6.1';
-import { RoadGraph } from './roads.js?v=2.6.1';
-import { pipeColor } from './underground.js?v=2.6.1';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.7.0';
+import { CanvasPainter, renderTerrain, renderRoads, FONT } from './render.js?v=2.7.0';
+import { reservoirArrays, reservoirLevels, shafts, shaftArrays, terrainGrid, skirtArrays, buildingArrays, treePoints, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y, roadRibbons, streetLabelAnchors, SERVICE_BUILDINGS, matchServiceBuildings, roofSignFrame, buildingTop } from './scene3d.js?v=2.7.0';
+import { RoadGraph } from './roads.js?v=2.7.0';
+import { pipeColor } from './underground.js?v=2.7.0';
+import { RESERVOIR_TYPES, reservoirColor, reservoirShape, reservoirCapacity, formatVolume, labelPoint } from './reservoirs.js?v=2.7.0';
 
 // Scene colours per map style (walls/roofs are lighter than the flat 2D footprints so they read in light and shade).
 const LOOK = {
@@ -135,10 +136,12 @@ export class View3D {
     const ground = new THREE.Mesh(gg, new THREE.MeshLambertMaterial({ map: this.groundTexture(doc, b, o, S) }));
     ground.receiveShadow = true; ground.castShadow = true;
     this.content.add(ground);
-    this.fade = [[ground, 0.16]]; this.treeMeshes = []; this.pipes = null;
+    this.fade = [[ground, 0.16]]; this.treeMeshes = []; this.ugMeshes = [];
 
     // Sides of the slab
-    const baseY = Math.min(grid.minY, WATER_Y) - Math.max(20, D * 0.012);
+    const wellShafts = shafts(doc, T, hy), tankLevels = doc.reservoirs.map((r) => reservoirLevels(r, T, hy));
+    const deepest = Math.min(Infinity, ...wellShafts.map((s) => s.floor), ...tankLevels.map((l) => l.floor));
+    const baseY = Math.min(Math.min(grid.minY, WATER_Y) - Math.max(20, D * 0.012), deepest - 5); // deep aquifers stay inside the slab
     const sg = new THREE.BufferGeometry();
     sg.setAttribute('position', new THREE.BufferAttribute(skirtArrays(grid, baseY), 3));
     sg.computeVertexNormals();
@@ -210,24 +213,38 @@ export class View3D {
       this.content.add(mesh); this.fade.push([mesh, 0.3]);
     }
 
-    // Underground pipes (shown in the underground view)
-    if (doc.underground?.edges.size) {
-      const { positions, colors, indices } = pipeArrays(doc.underground, T, hy, origin, (t) => rgb(pipeColor(t, doc.settings.style)));
+    // Underground pipes, reservoirs and wells (shown in the underground view)
+    const pipeRgb = (t) => rgb(pipeColor(t, doc.settings.style));
+    for (const part of [pipeArrays(doc.underground, T, hy, origin, pipeRgb), shaftArrays(wellShafts, origin, pipeRgb)]) {
+      const { positions, colors, indices } = part;
+      if (!indices.length) continue;
       const pg = new THREE.BufferGeometry();
       pg.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       pg.setAttribute('color', new THREE.BufferAttribute(colors, 3));
       pg.setIndex(new THREE.BufferAttribute(indices, 1));
       pg.computeVertexNormals();
-      this.pipes = new THREE.Mesh(pg, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
-      this.pipes.visible = false;
-      this.content.add(this.pipes);
+      this.addUnderground(new THREE.Mesh(pg, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+    }
+    for (const natural of [true, false]) {
+      const list = doc.reservoirs.filter((r) => !!RESERVOIR_TYPES[r.type].natural === natural);
+      if (!list.length) continue;
+      const a = reservoirArrays(list, T, hy, origin, (t) => rgb(reservoirColor(t, doc.settings.style)));
+      const tg = new THREE.BufferGeometry();
+      tg.setAttribute('position', new THREE.BufferAttribute(a.positions, 3));
+      tg.setAttribute('color', new THREE.BufferAttribute(a.colors, 3));
+      tg.computeVertexNormals();
+      this.addUnderground(new THREE.Mesh(tg, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: natural ? 0.28 : 0.5, depthWrite: false })));
+      const lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.BufferAttribute(a.lines, 3));
+      lg.setAttribute('color', new THREE.BufferAttribute(a.lineColors, 3));
+      this.addUnderground(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ vertexColors: true })));
     }
 
     // Trees
     if (o.trees && doc.settings.showTrees !== false) this.addTrees(doc, b, hy, L);
 
     // Places and labels
-    if (o.labels) this.addMarks(doc, hy, S);
+    if (o.labels) this.addMarks(doc, hy, S, tankLevels);
 
     // Sky, fog, light
     this.scene.background = new THREE.Color(L.sky);
@@ -319,7 +336,16 @@ export class View3D {
     this.content.add(mesh); this.fade.push([mesh, 0.15]);
   }
 
-  addMarks(doc, hy, S) {
+  addMarks(doc, hy, S, tankLevels) {
+    doc.reservoirs.forEach((r, i) => {
+      const p = labelPoint(reservoirShape(r), r.holes), color = reservoirColor(r.type, doc.settings.style), halo = S.labelColors.halo;
+      const el = document.createElement('div');
+      el.className = 's3d';
+      el.textContent = `${r.name || RESERVOIR_TYPES[r.type].label} · ${formatVolume(reservoirCapacity(r))}`;
+      el.style.color = color; el.style.setProperty('--halo', halo);
+      this.overlay.appendChild(el);
+      this.marks.push({ el, kind: 'reservoir', ug: true, prio: 4.5, pos: new THREE.Vector3(p.x - this.origin.x, tankLevels[i].top, p.y - this.origin.y), text: el.textContent, size: 12, weight: 600, color, halo });
+    });
     const T = doc.terrain, ox = this.origin.x, oy = this.origin.y;
     const groundY = (x, y) => Math.max(hy(T.heightAt(x, y)), 0);
     for (const a of streetLabelAnchors(doc.roads)) {
@@ -370,6 +396,7 @@ export class View3D {
     const cands = [];
     for (const m of this.marks) {
       m.visible = false;
+      if (m.ug && !this.ugOn) continue;
       v.copy(m.pos).project(this.camera);
       const dist = cam.distanceTo(m.pos);
       const fade = m.kind === 'place' ? Math.min(1, Math.max(0, (far - dist) / (far * 0.3))) : m.kind === 'street' ? Math.min(1, Math.max(0, (streetFar - dist) / (streetFar * 0.25))) : 1;
@@ -440,7 +467,10 @@ export class View3D {
     this.sun.target.updateMatrixWorld();
   }
 
-  /** Underground view: the surface turns see-through, trees hide and the pipes show. */
+  /** Something that shows only in the underground view. */
+  addUnderground(obj) { obj.visible = false; this.ugMeshes.push(obj); this.content.add(obj); }
+
+  /** Underground view: the surface turns see-through, trees hide and the pipes, reservoirs and wells show. */
   setUnderground(on) {
     this.ugOn = !!on;
     for (const [mesh, opacity] of this.fade || []) {
@@ -453,7 +483,7 @@ export class View3D {
       mesh.castShadow = on ? false : mesh.userData.cast;
     }
     for (const t of this.treeMeshes || []) t.visible = !on;
-    if (this.pipes) this.pipes.visible = !!on;
+    for (const m of this.ugMeshes || []) m.visible = !!on;
     this.needsRender = true;
   }
 
