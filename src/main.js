@@ -1,17 +1,17 @@
 // Atlas Studio editor: view, tools, panels, history, autosave, export.
-import { newDoc, serialize, deserialize, History } from './state.js?v=2.6.0';
-import { MAT } from './terrain.js?v=2.6.0';
-import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.6.0';
-import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.6.0';
-import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.6.0';
-import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.6.0';
-import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.6.0';
-import { makeExample } from './sample.js?v=2.6.0';
-import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.6.0';
-import { APP_VERSION } from './version.js?v=2.6.0';
-import { DEFAULT_3D } from './scene3d.js?v=2.6.0';
-import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, reverseEdge } from './underground.js?v=2.6.0';
-import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength } from './geom.js?v=2.6.0';
+import { newDoc, serialize, deserialize, History } from './state.js?v=2.6.1';
+import { MAT } from './terrain.js?v=2.6.1';
+import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.6.1';
+import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.6.1';
+import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.6.1';
+import { CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.6.1';
+import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.6.1';
+import { makeExample } from './sample.js?v=2.6.1';
+import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.6.1';
+import { APP_VERSION } from './version.js?v=2.6.1';
+import { DEFAULT_3D } from './scene3d.js?v=2.6.1';
+import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, reverseEdge } from './underground.js?v=2.6.1';
+import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength } from './geom.js?v=2.6.1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -64,7 +64,7 @@ class App {
     this.dpr = window.devicePixelRatio || 1;
     this.is3D = false;
     this.view3d = null;
-    this.ugView = !!prefs.get('ugView', false);
+    this.ugView = false; // the map always opens on the surface; the Underground switch or tool turns this on
     this.o3d = { ...DEFAULT_3D, ...(prefs.get('view3d', {}) || {}) };
     this.changeSeq = 0;
     this.autosaveTimer = null;
@@ -75,7 +75,8 @@ class App {
     this.bindCanvas();
     this.resize();
     window.addEventListener('resize', () => this.resize());
-    this.setTool(prefs.get('tool', 'select'));
+    const lastTool = prefs.get('tool', 'select');
+    this.setTool(lastTool === 'underground' ? 'select' : lastTool); // reopening on the Underground tool would turn the view on
     this.renderMapPanel();
     this.renderSelectionPanel();
     requestAnimationFrame((t) => this.frame(t));
@@ -206,7 +207,7 @@ class App {
     $('btnMode2d').onclick = () => this.set3D(false);
     $('btnMode3d').onclick = () => this.set3D(true);
     $('btnUnderground').onclick = () => this.setUnderground(!this.ugView);
-    this.setUnderground(this.ugView, false);
+    this.setUnderground(this.ugView);
     for (const tab of document.querySelectorAll('.panel .tab')) tab.onclick = () => this.showTab(tab.dataset.tab);
     window.addEventListener('keydown', (e) => this.onKey(e));
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') { this.space = false; this.canvas.style.cursor = this.tool === 'pan' ? 'grab' : this.tool === 'select' ? 'default' : 'crosshair'; } });
@@ -1394,9 +1395,8 @@ class App {
 
   // ---------- Underground ----------
   /** Show or hide the underground networks (2D: veiled surface; 3D: see-through ground). */
-  setUnderground(on, persist = true) {
+  setUnderground(on) {
     this.ugView = !!on;
-    if (persist) prefs.set('ugView', this.ugView);
     const b = $('btnUnderground');
     b.classList.toggle('active', this.ugView); b.setAttribute('aria-pressed', String(this.ugView));
     if (!this.ugView && this.selection?.kind === 'pipe') this.select(null);
@@ -1484,7 +1484,7 @@ class App {
       if (!this.view3d) {
         this._3dLoading = true;
         this.status('Loading 3D view…');
-        try { const { View3D } = await import('./view3d.js?v=2.6.0'); this.view3d = new View3D($('canvasWrap')); }
+        try { const { View3D } = await import('./view3d.js?v=2.6.1'); this.view3d = new View3D($('canvasWrap')); }
         catch (e) { console.error(e); this.toast('The 3D view is not available in this browser: ' + (e.message || e)); return; }
         finally { this._3dLoading = false; }
       }

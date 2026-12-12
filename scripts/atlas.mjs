@@ -9,13 +9,13 @@
 // Coordinates are metres: x grows east, y grows SOUTH (as on screen). Heights are metres; sea level starts at 0.
 // The file is written only if every command succeeds. See docs/atlas-format.md.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { newDoc, serialize, deserialize } from '../src/state.js?v=2.6.0';
-import { MAT, MAT_NAMES, CELL, TILE } from '../src/terrain.js?v=2.6.0';
-import { ROAD_TYPES } from '../src/roads.js?v=2.6.0';
-import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes } from '../src/underground.js?v=2.6.0';
-import { PLACE_CATEGORIES, LABEL_KINDS, STYLES } from '../src/styles.js?v=2.6.0';
-import { generateBuildings, BUILDING_STYLES } from '../src/buildings.js?v=2.6.0';
-import { uid, densify, polylineLength, pointInPolygon, bbox, dist } from '../src/geom.js?v=2.6.0';
+import { newDoc, serialize, deserialize } from '../src/state.js?v=2.6.1';
+import { MAT, MAT_NAMES, CELL, TILE } from '../src/terrain.js?v=2.6.1';
+import { ROAD_TYPES } from '../src/roads.js?v=2.6.1';
+import { PIPE_TYPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes } from '../src/underground.js?v=2.6.1';
+import { PLACE_CATEGORIES, LABEL_KINDS, STYLES } from '../src/styles.js?v=2.6.1';
+import { generateBuildings, BUILDING_STYLES } from '../src/buildings.js?v=2.6.1';
+import { uid, densify, polylineLength, pointInPolygon, bbox, dist } from '../src/geom.js?v=2.6.1';
 
 class UsageError extends Error {}
 const fail = (msg) => { throw new UsageError(msg); };

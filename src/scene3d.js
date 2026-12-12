@@ -1,10 +1,10 @@
 // Geometry for the 3D view, as plain typed arrays (no Three.js here, so it runs under Node tests).
 // World coordinates are metres with y pointing south; the 3D frame is x east, y up, z south,
 // centred on `origin` so the numbers stay small. `hy(h)` maps a terrain height to 3D y.
-import { CELL, MAT } from './terrain.js?v=2.6.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.6.0';
-import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon } from './geom.js?v=2.6.0';
-import { PIPE_TYPES, pipeDepth, offsetLaid } from './underground.js?v=2.6.0';
+import { CELL, MAT } from './terrain.js?v=2.6.1';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.6.1';
+import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon } from './geom.js?v=2.6.1';
+import { PIPE_TYPES, pipeDepth, offsetLaid } from './underground.js?v=2.6.1';
 
 /** 3D view options and their defaults (kept in preferences). */
 export const DEFAULT_3D = { relief: 1.5, hour: 15, shadows: true, trees: true, labels: true, contours: true, detail: 'normal' };
