@@ -30,5 +30,8 @@ for name in sorted(os.listdir(os.path.join(root, 'src'))):
     if name.endswith('.js'):
         p = os.path.join(root, 'src', name)
         changed += rewrite(p, lambda s: dyn.sub(lambda m: f"{m.group(1)}?v={v}{m.group(3)}", imp.sub(lambda m: f"{m.group(1)}?v={v}{m.group(3)}", s)))
+# The command line imports the same modules; it must use the same ?v= so each module loads once.
+cli = re.compile(r"""(from\s+['"]\.\./src/[\w\-]+\.js)(\?v=[^'"]*)?(['"])""")
+changed += rewrite(os.path.join(root, 'scripts', 'atlas.mjs'), lambda s: cli.sub(lambda m: f"{m.group(1)}?v={v}{m.group(3)}", s))
 rewrite(os.path.join(root, 'index.html'), lambda s: re.sub(r'src="src/main\.js(\?v=[^"]*)?"', f'src="src/main.js?v={v}"', s))
 print(f'version {v}: stamped {changed} source files')

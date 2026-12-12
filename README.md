@@ -55,6 +55,20 @@ The 3D view is for looking only: the editing tools work in 2D. Undo, redo and Ma
 - **Georeference** (Map panel): the map point (0, 0) is placed at the chosen origin latitude and longitude, and the north bearing rotates the map (0° = up is north). A compass rose shows the bearing on screen and in PNG/SVG exports; it can be hidden.
 - Ctrl+Z / Ctrl+Y undo and redo everything, including terrain strokes.
 
+## Editing maps from the command line (AI agents and scripts)
+
+`scripts/atlas.mjs` creates and edits `.atlas` files without the browser, so AI agents and scripts can build maps that open in the studio like any other project. It needs Node 18+ and nothing else:
+
+```sh
+node scripts/atlas.mjs town.atlas new '{"name":"Westhaven"}'
+node scripts/atlas.mjs town.atlas add-road '{"type":"avenue","name":"Harbour Avenue","pts":[[-500,200],[500,200]]}'
+node scripts/atlas.mjs town.atlas batch steps.json     # many commands at once; saves only if all succeed
+node scripts/atlas.mjs town.atlas info                 # what the map holds
+node scripts/atlas.mjs help                            # every command
+```
+
+It sculpts and paints terrain, draws roads (joining and splitting them like the Road tool), adds roundabouts, places, labels, buildings and pipes, lays the underground networks, and checks for problems. Results and errors come back as JSON. [docs/atlas-format.md](docs/atlas-format.md) is the guide: coordinates, a step-by-step recipe, every command, and the file layout.
+
 ## Project layout
 
 - `index.html`, `styles.css` – shell and layout.
@@ -71,6 +85,7 @@ The 3D view is for looking only: the editing tools work in 2D. Undo, redo and Ma
 - `src/underground.js` – underground pipe types, laying networks under streets, flow direction, uphill checks, manholes and hydrants.
 - `src/scene3d.js` – 3D geometry as plain arrays: terrain grid, road strips, extruded buildings and emergency-service buildings, street-name anchors, trees, bridge decks, sun position.
 - `src/view3d.js` – the Three.js 3D view (loaded on demand).
+- `scripts/atlas.mjs` – the command line for editing `.atlas` files (see above); `docs/atlas-format.md` documents it and the file format.
 - `vendor/three/` – Three.js r187 (`three.module.js`, `three.core.js`, OrbitControls), mapped by the import map in `index.html`.
 
 ## Releasing
