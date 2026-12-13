@@ -1,12 +1,12 @@
 // Scene renderer with Canvas and SVG painters. All geometry passed to painters is in world meters.
-import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.8.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.8.0';
+import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.9.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.9.0';
 export { roadGeometry };
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.8.0';
-import { chaikin, polylineLength, pointAlong, closestOnPolyline, hash2 } from './geom.js?v=2.8.0';
-import { PIPE_TYPES, pipeColor, pipeDepth, tunnelColor, pipeLine, uphillPipes, flowSinks, nearWater, offsetLaid } from './underground.js?v=2.8.0';
-import { RESERVOIR_TYPES, reservoirShape, reservoirRings, reservoirColor, reservoirCapacity, reservoirAmount, reservoirLabel, labelPoint, isWell, wellInfo } from './reservoirs.js?v=2.8.0';
-import { mineReport, slopeOf } from './mines.js?v=2.8.0';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.9.0';
+import { chaikin, polylineLength, pointAlong, closestOnPolyline, hash2 } from './geom.js?v=2.9.0';
+import { PIPE_TYPES, pipeColor, pipeDepth, tunnelColor, pipeLine, uphillPipes, flowSinks, nearWater, offsetLaid } from './underground.js?v=2.9.0';
+import { RESERVOIR_TYPES, reservoirShape, reservoirRings, reservoirColor, reservoirCapacity, reservoirAmount, reservoirLabel, labelPoint, isWell, wellInfo } from './reservoirs.js?v=2.9.0';
+import { mineReport, slopeOf } from './mines.js?v=2.9.0';
 
 export const FONT = "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif";
 

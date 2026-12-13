@@ -5,13 +5,13 @@
 // Loaded on demand the first time the 3D view opens. View only: editing stays in 2D.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.8.0';
-import { CanvasPainter, renderTerrain, renderRoads, FONT } from './render.js?v=2.8.0';
-import { mineReport } from './mines.js?v=2.8.0';
-import { tunnelFloors, reservoirArrays, reservoirLevels, shafts, shaftArrays, terrainGrid, skirtArrays, buildingArrays, treePoints, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y, roadRibbons, streetLabelAnchors, SERVICE_BUILDINGS, matchServiceBuildings, roofSignFrame, buildingTop } from './scene3d.js?v=2.8.0';
-import { RoadGraph } from './roads.js?v=2.8.0';
-import { pipeColor } from './underground.js?v=2.8.0';
-import { RESERVOIR_TYPES, reservoirColor, reservoirShape, reservoirAmount, reservoirLabel, labelPoint } from './reservoirs.js?v=2.8.0';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.9.0';
+import { CanvasPainter, renderTerrain, renderRoads, FONT } from './render.js?v=2.9.0';
+import { mineReport } from './mines.js?v=2.9.0';
+import { tunnelFloors, reservoirArrays, reservoirLevels, shafts, shaftArrays, terrainGrid, skirtArrays, buildingArrays, treePoints, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y, roadRibbons, streetLabelAnchors, SERVICE_BUILDINGS, matchServiceBuildings, roofSignFrame, buildingTop } from './scene3d.js?v=2.9.0';
+import { RoadGraph } from './roads.js?v=2.9.0';
+import { pipeColor } from './underground.js?v=2.9.0';
+import { RESERVOIR_TYPES, reservoirColor, reservoirShape, reservoirAmount, reservoirLabel, labelPoint } from './reservoirs.js?v=2.9.0';
 
 // Scene colours per map style (walls/roofs are lighter than the flat 2D footprints so they read in light and shade).
 const LOOK = {

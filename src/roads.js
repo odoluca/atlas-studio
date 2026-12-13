@@ -1,5 +1,5 @@
 // Road network as a planar graph: nodes (junctions/ends) and edges (polylines between nodes).
-import { closestOnSegment, closestOnPolyline, segmentIntersection, dist, dist2, simplify, uid, SpatialHash, bbox, chaikin, polylineLength, pointAlong } from './geom.js?v=2.8.0';
+import { closestOnSegment, closestOnPolyline, segmentIntersection, dist, dist2, simplify, uid, SpatialHash, bbox, chaikin, polylineLength, pointAlong } from './geom.js?v=2.9.0';
 
 export const ROAD_TYPES = {
   path:    { label: 'Path',     width: 3,  rank: 0, zoned: false },
@@ -116,6 +116,7 @@ export class RoadGraph {
   /**
    * Add a road polyline. Endpoints snap to nearby nodes/edges; crossings with existing edges create junctions.
    * opts.pinStart / opts.pinEnd: that end has its place already (a reservoir or well) and joins only what is right there.
+   * opts.made: an array that receives the line of each new piece, before pieces fuse with roads they continue.
    * Returns array of created edges.
    */
   addRoad(points, props = {}, opts = {}) {
@@ -194,6 +195,7 @@ export class RoadGraph {
       if (i + 1 < pts.length - 1) { curPts.push({ x: pts[i + 1].x, y: pts[i + 1].y }); curSlope?.push(props.slope[i + 1]); }
     }
     if (curNode.id !== end.id || curPts.length) created.push(this._newEdge(curNode.id, end.id, curPts, part(props.slope?.[props.slope.length - 1])));
+    opts.made?.push(...created.map((e) => this.edgePoints(e)));
     // Fuse with a road that this one continues in a straight line
     const ids = new Set(created.map((e) => e.id));
     for (const nid of [start.id, end.id]) { const merged = this.healNode(nid); if (merged) { ids.add(merged.id); } }

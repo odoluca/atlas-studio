@@ -1,8 +1,8 @@
 // Document model, serialization, and undo history.
-import { Terrain } from './terrain.js?v=2.8.0';
-import { RoadGraph } from './roads.js?v=2.8.0';
-import { PIPE_TYPES, newUnderground } from './underground.js?v=2.8.0';
-import { reservoirsToJSON, reservoirsFromJSON } from './reservoirs.js?v=2.8.0';
+import { Terrain } from './terrain.js?v=2.9.0';
+import { RoadGraph } from './roads.js?v=2.9.0';
+import { PIPE_TYPES, newUnderground } from './underground.js?v=2.9.0';
+import { reservoirsToJSON, reservoirsFromJSON } from './reservoirs.js?v=2.9.0';
 
 export const FORMAT_VERSION = 2;
 

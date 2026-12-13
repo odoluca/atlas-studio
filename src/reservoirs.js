@@ -3,9 +3,9 @@
 // Wells are places of category 'well' (with an optional depth) that reach down into an aquifer.
 // Reservoirs live in doc.reservoirs: { id, type, pts: [{x,y}], name, depth, height } plus shape: 'circle', cx, cy, r for
 // round ones. An aquifer painted with the brush has painted: true and may have holes: [[{x,y}], ...]. depth is the cover over the top and height the inside height, in metres (0 = the type's default).
-import { uid, polygonArea, pointInPolygon, bbox, chaikin, closestOnPolyline } from './geom.js?v=2.8.0';
-import { waterOutlets, lowestNode, pipeDepth } from './underground.js?v=2.8.0';
-import { roadGeometry } from './roads.js?v=2.8.0';
+import { uid, polygonArea, pointInPolygon, bbox, chaikin, closestOnPolyline } from './geom.js?v=2.9.0';
+import { waterOutlets, lowestNode, nearestNode, orientFlow, pipeDepth } from './underground.js?v=2.9.0';
+import { roadGeometry } from './roads.js?v=2.9.0';
 
 /**
  * layer = the pipe network that can join it, fill = share of the volume that is water. natural = a body of
@@ -223,6 +223,41 @@ export function stormOutlets(doc) {
 
 /** True when the map already has somewhere for the water mains to draw from. */
 export const hasWaterSource = (doc) => doc.places.some((p) => ['waterworks', 'watertower', 'reservoir', 'well'].includes(p.category)) || (doc.reservoirs || []).some((r) => RESERVOIR_TYPES[r.type]?.layer === 'water' && !RESERVOIR_TYPES[r.type].natural);
+
+/** Where sewers should flow: the sewage works, or else the lowest sewer by the water, where one is added with addPlant. */
+export function sewerOutlet(doc, addPlant) {
+  const g = doc.underground, T = doc.terrain;
+  const plant = doc.places.find((p) => p.category === 'sewage');
+  if (plant) return { node: nearestNode(g, 'sewer', plant.x, plant.y), added: false };
+  const shore = waterOutlets(g, T, doc.roads, 'sewer'), ids = shore.length ? shore : [...g.nodes.keys()];
+  // away from a water tower if it can be (on flat ground the lowest and highest point are the same)
+  const towers = doc.places.filter((p) => p.category === 'watertower'), clear = (id) => { const n = g.nodes.get(id); return towers.every((p) => Math.hypot(n.x - p.x, n.y - p.y) > 60); };
+  const node = lowestNode(g, T, 'sewer', ids.filter(clear)) || lowestNode(g, T, 'sewer', ids);
+  if (node && addPlant) { doc.places.push({ id: uid('p'), x: node.x, y: node.y, name: 'Sewage works', category: 'sewage' }); return { node, added: true }; }
+  return { node, added: false };
+}
+
+/**
+ * After laying networks: point sewers at the sewage works and storm drains at the water, and give water mains a
+ * water tower if the map has no source. keep(e) marks pipes whose flow stays as it is. Returns the names of places added.
+ */
+export function serveNetworks(doc, kinds, keep = null) {
+  const g = doc.underground, T = doc.terrain, added = [];
+  if (kinds.includes('sewer')) { const o = sewerOutlet(doc, true); if (o.added) added.push('Sewage works'); if (o.node) orientFlow(g, T, 'sewer', [o.node.id], keep); }
+  if (kinds.includes('storm')) orientFlow(g, T, 'storm', stormOutlets(doc), keep);
+  if (kinds.includes('water') && !hasWaterSource(doc)) {
+    // the highest water main, away from the sewage works (on flat ground both would pick the same spot)
+    const works = doc.places.filter((p) => p.category === 'sewage'), clear = (n) => works.every((p) => Math.hypot(n.x - p.x, n.y - p.y) > 60);
+    let hi = null, best = -Infinity;
+    for (const n of g.nodes.values()) {
+      if (!g.edgesAt(n.id).some((e) => g.layerOf(e) === 'water')) continue;
+      const h = T.heightAt(n.x, n.y) + (clear(n) ? 1e6 : 0);
+      if (h > best) { best = h; hi = n; }
+    }
+    if (hi) { doc.places.push({ id: uid('p'), x: hi.x, y: hi.y, name: 'Water tower', category: 'watertower' }); added.push('Water tower'); }
+  }
+  return added;
+}
 
 // ---------- saving ----------
 const r2 = (v) => +(+v).toFixed(2);

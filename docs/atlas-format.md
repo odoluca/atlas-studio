@@ -38,7 +38,8 @@ reason (the exit code is then 1). A file is written only when every command succ
    Roads over the sea need `"bridge":true`.
 4. `roundabout` at busy junctions, then `add-place`, `add-label` and, where you want a particular footprint,
    `add-building`.
-5. `lay-networks` for water mains, sewers and storm drains under the streets, or `add-pipe` for single pipes.
+5. `lay-networks` for water mains, sewers and storm drains under the streets, or `add-pipe` for single pipes. To lay
+   pipes street by street instead, give `add-road` a `"lay"` list.
    `add-reservoir` and `add-well` add underground water; draw pipes to them with `add-pipe`.
    For a mine, `paint-ore`, then `add-mineshaft`, then `add-tunnel` from the shaft at the depth of the ore.
 6. `check`, read `info`, and fix what looks wrong. `ground` tells you the height, material and whether there is
@@ -78,7 +79,7 @@ A batch is a JSON array of steps; each step is `{"cmd": <command>, ...its argume
 | `sea-level` | `level` | Ground below this height is sea. |
 | `terrain` | `mode` (raise, lower, flatten, smooth, raiseTo); a brush `x`,`y`,`r` or a stroke `pts`,`r`; or an area `polygon`; `amount`, `hardness` (0–1), `target` | raise / lower by `amount` m at the brush centre, fading to its edge; flatten toward `target`; raiseTo lifts to `target` and never lowers; smooth evens out bumps (brush only). |
 | `paint` | `material` (land, park, forest, sand, water, paved, farmland); `x`,`y`,`r`, or `pts`,`r`, or `polygon` | Ground material. `land` erases. `water` makes lakes and ponds at any height; the sea comes from height. |
-| `add-road` | `pts`, `type` (path, street, avenue, highway, rail, river), `name`, `zoned`, `bridge`, `tunnel`, `width` | A road through the points (more points make a curve). `river` is a water channel. Returns the new edge ids. |
+| `add-road` | `pts`, `type` (path, street, avenue, highway, rail, river), `name`, `zoned`, `bridge`, `tunnel`, `width`, `lay` | A road through the points (more points make a curve). `river` is a water channel. `lay` (a list of water, sewer, storm) lays those pipes under it too: water and sewer under streets and avenues, storm drains under highways as well. They join the pipes already there; sewers then flow to a sewage works and storm drains to the water, as with `lay-networks`, without turning drawn pipes. Returns the new edge ids, and the new pipe ids. |
 | `edit-road` | `id` or `name`, `set` {type, name, zoned, bridge, tunnel, width} | Every piece with that name. |
 | `remove-road` | `id` or `name` | |
 | `roundabout` | `x`,`y`,`r` | The junction of three or more roads nearest x,y (within 30 m). `r` 0 removes it. |
@@ -92,6 +93,8 @@ A batch is a JSON array of steps; each step is `{"cmd": <command>, ...its argume
 | `add-tunnel` | `pts`, `depth`, `endDepth`, `name` | A mine tunnel, `depth` metres below the top of its shaft. Joins shafts, and tunnels of the same depth, within 12 m. With `endDepth` it slopes evenly from `depth` to `endDepth`, and `depths` gives one depth for each point; 0 is the surface. Remove with `remove-pipe`. |
 | `paint-ore` | `pts` (or `x`,`y`), `r`, `ore` (coal, iron, copper, gold, salt), `name`, `depth`, `height`, `erase` | Paint an ore deposit with a round brush. |
 | `add-well` | `x`,`y`,`name`,`depth` | A well (a place of category `well`). Without `depth` it goes down into the aquifer below it. |
+| `lay-under-road` | `id` or `name`, `kinds` (default water, sewer, storm) | Pipes under roads already on the map, any type, joined to the pipes they meet; only where that network is missing. |
+| `remove-under-road` | `id` or `name`, `kinds` (default all three) | Takes those pipes out from under the roads, laid or drawn; a pipe that runs on is cut at the road's end. |
 | `lay-networks` | `kinds` (default water, sewer, storm) | Pipes under every street at once, flowing to a sewage works and to the water; adds a sewage works and a water tower if the map has none. |
 | `set-flow` | | Turns sewers, storm drains and aqueducts to flow the right way. |
 

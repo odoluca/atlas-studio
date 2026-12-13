@@ -1,9 +1,9 @@
 // Underground networks: water mains, sewers, storm drains, culverts and aqueducts, and mine tunnels (see mines.js).
 // They live in their own RoadGraph (doc.underground) with PIPE_TYPES, so they snap, join, split and erase like roads
 // but never join roads or each other's networks. Gravity networks carry flow from edge.a to edge.b.
-import { RoadGraph, roadGeometry, evenSlope } from './roads.js?v=2.8.0';
-import { MAT } from './terrain.js?v=2.8.0';
-import { polylineLength, pointAlong, chaikin, dist } from './geom.js?v=2.8.0';
+import { RoadGraph, roadGeometry, evenSlope } from './roads.js?v=2.9.0';
+import { MAT } from './terrain.js?v=2.9.0';
+import { polylineLength, pointAlong, chaikin, dist, bbox, closestOnPolyline } from './geom.js?v=2.9.0';
 
 /** width = pipe diameter in metres, depth = cover to the top of the pipe in metres, px = minimum drawn width. */
 export const PIPE_TYPES = {
@@ -17,7 +17,7 @@ export const PIPE_TYPES = {
 /** The types that carry water, without mine tunnels. */
 export const WATER_PIPES = Object.fromEntries(Object.entries(PIPE_TYPES).filter(([k]) => k !== 'mine'));
 /** Road types that get each network when laying under streets. */
-const LAY_ON = { water: ['street', 'avenue'], sewer: ['street', 'avenue'], storm: ['street', 'avenue', 'highway'] };
+export const LAY_ON = { water: ['street', 'avenue'], sewer: ['street', 'avenue'], storm: ['street', 'avenue', 'highway'] };
 /** A gravity pipe may run this many metres uphill (laid deeper) before it needs pumping. */
 export const UPHILL_SLACK = 1;
 
@@ -94,6 +94,156 @@ export function layUnderStreets(roads, under, kinds) {
   return count;
 }
 
+/** Points every `step` metres along a line, each with the direction u of its stretch; corner marks the line's inner points. */
+function samples(pts, step) {
+  const S = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1], L = dist(a.x, a.y, b.x, b.y) || 1, n = Math.max(1, Math.ceil(L / step)), u = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
+    for (let k = i ? 1 : 0; k <= n; k++) S.push({ x: a.x + (b.x - a.x) * (k / n), y: a.y + (b.y - a.y) * (k / n), u, corner: k === n && i + 1 < pts.length - 1 });
+  }
+  return S;
+}
+/** True when the line `q` runs alongside sample s: within 1.5 m of it and in the same direction. */
+function runsAlong(q, s) {
+  const c = closestOnPolyline(s.x, s.y, q);
+  if (!c || c.d2 > 1.5 * 1.5) return false;
+  const a = q[c.seg], b = q[c.seg + 1], L = dist(a.x, a.y, b.x, b.y) || 1;
+  return Math.abs(((b.x - a.x) * s.u.x + (b.y - a.y) * s.u.y) / L) > 0.9;
+}
+/** Pipes of one type near a line: [{ id, pts }]. */
+function pipesNear(under, kind, pts, pad = 3) {
+  const box = bbox(pts), out = [];
+  for (const e of under.edges.values()) {
+    if (e.type !== kind) continue;
+    const q = under.edgePoints(e), b = bbox(q);
+    if (b.maxX >= box.minX - pad && b.minX <= box.maxX + pad && b.maxY >= box.minY - pad && b.minY <= box.maxY + pad) out.push({ id: e.id, pts: q });
+  }
+  return out;
+}
+
+/**
+ * Lay networks under roads. lines: [{ pts, type }], the roads' lines (for new roads, RoadGraph.addRoad opts.made). Each
+ * kind ('water' | 'sewer' | 'storm') goes under the road types that take it (LAY_ON), or under any road when type is
+ * null, except where a pipe of that kind already runs along it. The new pipes are laid pipes (auto) and join their
+ * network like drawn ones: at their ends and where they cross it. Returns the new pipe edges.
+ */
+export function layAlong(under, lines, kinds, step = 2) {
+  const made = [];
+  for (const kind of kinds) {
+    for (const { pts, type } of lines) {
+      if ((type && !LAY_ON[kind]?.includes(type)) || pts.length < 2) continue;
+      const pipes = pipesNear(under, kind, pts), S = samples(pts, step);
+      const free = S.map((s) => !pipes.some((q) => runsAlong(q.pts, s)));
+      if (free.every(Boolean)) { made.push(...under.addRoad(pts, { type: kind, auto: true }, { snap: 3 })); continue; }
+      for (let i = 0; i < S.length; i++) {
+        if (!free[i]) continue;
+        let j = i;
+        while (j + 1 < S.length && free[j + 1]) j++;
+        const run = [S[i], ...S.slice(i + 1, j).filter((s) => s.corner), S[j]];
+        if (j > i && polylineLength(run) > 3) made.push(...under.addRoad(run, { type: kind, auto: true }, { snap: 3 }));
+        i = j;
+      }
+    }
+  }
+  under.version++;
+  return made.filter((e) => under.edges.has(e.id));
+}
+
+/** How much of the roads' lines (lines: [{ pts }]) has a pipe of this kind running under it, from 0 to 1. */
+export function laidUnder(under, kind, lines, step = 4) {
+  let all = 0, covered = 0;
+  for (const { pts } of lines) {
+    // the ends are left out: pipes carry on from there under the next stretch of the street
+    const a = pts[0], b = pts[pts.length - 1], inner = (s) => dist(s.x, s.y, a.x, a.y) > 2 && dist(s.x, s.y, b.x, b.y) > 2;
+    const pipes = pipesNear(under, kind, pts), S = samples(pts, step).filter(inner);
+    all += S.length; covered += S.filter((s) => pipes.some((q) => runsAlong(q.pts, s))).length;
+  }
+  return all ? covered / all : 0;
+}
+
+/**
+ * Take pipes of these kinds out from under the roads' lines (lines: [{ pts }]), laid or drawn. A pipe that runs on past
+ * the end of a road is cut there, and the rest of it stays. Returns the number of pipe pieces removed.
+ */
+export function removeAlong(under, lines, kinds) {
+  let removed = 0;
+  const ends = new Set();
+  for (const kind of kinds) for (const { pts } of lines) {
+    if (pts.length < 2) continue;
+    // cut the pipes that run on past the ends of the road
+    for (const [end, next] of [[pts[0], pts[1]], [pts[pts.length - 1], pts[pts.length - 2]]]) {
+      const L = dist(end.x, end.y, next.x, next.y) || 1, s = { x: end.x, y: end.y, u: { x: (next.x - end.x) / L, y: (next.y - end.y) / L } };
+      const near = under.nearest(end.x, end.y, 1.5, null, under.layerOfType(kind));
+      if (near?.kind !== 'edge' || under.edges.get(near.id).type !== kind) continue;
+      const q = under.edgePoints(under.edges.get(near.id));
+      if (!runsAlong(q, s)) continue;
+      // at one of the pipe's own points, that point becomes the cut (no doubled point)
+      const at = [near.seg, near.seg + 1].find((i) => i > 0 && i < q.length - 1 && dist(q[i].x, q[i].y, near.x, near.y) < 0.5);
+      if (at !== undefined) under.splitAtPoint(near.id, at - 1); else under.splitEdge(near.id, near.seg, near.x, near.y);
+    }
+    for (const q of pipesNear(under, kind, pts)) {
+      const S = samples(q.pts, 2);
+      if (S.filter((s) => runsAlong(pts, s)).length > S.length / 2) { const e = under.edges.get(q.id); ends.add(e.a); ends.add(e.b); under.removeEdge(q.id, false); removed++; }
+    }
+  }
+  // what is left joins up again where a pipe now just runs on
+  for (const id of ends) if (under.nodes.has(id)) under.healNode(id);
+  under.version++;
+  return removed;
+}
+
+/**
+ * Pin the pipes under some roads to them, so they can follow when the roads are reshaped. Every point of a water pipe,
+ * sewer or drain within 1.5 m of one of the roads (edgeIds) is pinned where the pipe runs along the road there, or
+ * where it lies at the handle being dragged (a junction, where crossing pipes meet). Returns the pins for followRoads.
+ */
+export function pinPipes(roads, under, edgeIds, handle) {
+  const segs = [];
+  for (const id of edgeIds) { const e = roads.edges.get(id); if (e) roads.edgePoints(e).forEach((p, i, q) => { if (i) segs.push({ id, i: i - 1, a: q[i - 1], b: p }); }); }
+  if (!segs.length) return [];
+  const box = bbox(segs.flatMap((s) => [s.a, s.b])), pad = 2;
+  const pins = [], seen = new Set();
+  const pin = (where, p, dirs) => {
+    if (p.x < box.minX - pad || p.x > box.maxX + pad || p.y < box.minY - pad || p.y > box.maxY + pad) return;
+    let best = null;
+    for (const s of segs) { const c = closestOnPolyline(p.x, p.y, [s.a, s.b]); if (c.d2 <= 1.5 * 1.5 && (!best || c.d2 < best.c.d2)) best = { s, c }; }
+    if (!best) return;
+    const { s, c } = best, L = dist(s.a.x, s.a.y, s.b.x, s.b.y) || 1, u = { x: (s.b.x - s.a.x) / L, y: (s.b.y - s.a.y) / L };
+    const along = dirs.some((d) => Math.abs(d.x * u.x + d.y * u.y) > 0.9), atHandle = dist(p.x, p.y, handle.x, handle.y) <= 1.5;
+    if (!along && !atHandle) return;
+    pins.push({ ...where, road: s.id, seg: s.i, t: c.t, off: (p.x - c.x) * -u.y + (p.y - c.y) * u.x });
+  };
+  const dir = (p, q) => { const L = dist(p.x, p.y, q.x, q.y) || 1; return { x: (q.x - p.x) / L, y: (q.y - p.y) / L }; };
+  for (const e of under.edges.values()) {
+    if (!WATER_PIPES[e.type]) continue;
+    const q = under.edgePoints(e);
+    q.forEach((p, i) => {
+      const dirs = [q[i - 1] && dir(q[i - 1], p), q[i + 1] && dir(p, q[i + 1])].filter(Boolean);
+      if (i > 0 && i < q.length - 1) { pin({ edge: e.id, index: i - 1 }, p, dirs); return; }
+      const node = i ? e.b : e.a;
+      if (seen.has(node)) return;
+      seen.add(node);
+      // a node is pinned by all the pipes that meet there
+      const all = under.edgesAt(node).filter((o) => WATER_PIPES[o.type]).map((o) => { const r = under.edgePoints(o); return o.a === node ? dir(r[0], r[1]) : dir(r[r.length - 2], r[r.length - 1]); });
+      pin({ node }, p, all);
+    });
+  }
+  return pins;
+}
+/** Move pinned pipe points (pinPipes) to where their roads are now. */
+export function followRoads(roads, under, pins) {
+  for (const p of pins) {
+    const e = roads.edges.get(p.road);
+    if (!e) continue;
+    const q = roads.edgePoints(e), a = q[p.seg], b = q[p.seg + 1];
+    if (!a || !b) continue;
+    const L = dist(a.x, a.y, b.x, b.y) || 1, x = a.x + (b.x - a.x) * p.t - ((b.y - a.y) / L) * p.off, y = a.y + (b.y - a.y) * p.t + ((b.x - a.x) / L) * p.off;
+    if (p.node) { const n = under.nodes.get(p.node); if (n) { n.x = x; n.y = y; } }
+    else { const pt = under.edges.get(p.edge)?.pts[p.index]; if (pt) { pt.x = x; pt.y = y; } }
+  }
+  under.version++;
+}
+
 /** Depth at the start (0) or end (1) of a pipe or tunnel. */
 export const endDepth = (e, i) => (e.slope ? e.slope[i ? e.slope.length - 1 : 0] : pipeDepth(e));
 /** Height of a pipe at both ends of an edge. */
@@ -145,9 +295,9 @@ export const openPipes = (g, terrain) => [...g.edges.values()].filter((e) => e.s
  * Point the pipes of one gravity layer ('sewer' | 'storm') so they flow towards the outlets: each node drains along
  * the cheapest route to its nearest outlet, where running uphill costs far more than distance. Pipes in parts of the
  * network that cannot reach an outlet, and pipes that close loops, simply run downhill.
- * outlets: node ids. Returns the number of edges reversed.
+ * outlets: node ids. keep(e), when given, says which pipes keep their direction. Returns the number of edges reversed.
  */
-export function orientFlow(g, terrain, layer, outlets) {
+export function orientFlow(g, terrain, layer, outlets, keep = null) {
   const edges = [...g.edges.values()].filter((e) => g.layerOf(e) === layer && PIPE_TYPES[e.type]?.gravity);
   const adj = new Map();
   for (const e of edges) for (const [u, v] of [[e.a, e.b], [e.b, e.a]]) { if (!adj.has(u)) adj.set(u, []); adj.get(u).push({ e, to: v }); }
@@ -172,10 +322,10 @@ export function orientFlow(g, terrain, layer, outlets) {
   const treeEdges = new Set(via.values());
   for (const [node, eid] of via) {
     const e = g.edges.get(eid);
-    if (e.a !== node) { reverseEdge(e); reversed++; } // flow leaves `node` towards its parent
+    if (e.a !== node && !keep?.(e)) { reverseEdge(e); reversed++; } // flow leaves `node` towards its parent
   }
   for (const e of edges) {
-    if (treeEdges.has(e.id)) continue;
+    if (treeEdges.has(e.id) || keep?.(e)) continue;
     const [ha, hb] = endHeights(g, terrain, e);
     if (hb > ha + 0.01) { reverseEdge(e); reversed++; }
   }

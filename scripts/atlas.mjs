@@ -9,16 +9,16 @@
 // Coordinates are metres: x grows east, y grows SOUTH (as on screen). Heights are metres; sea level starts at 0.
 // The file is written only if every command succeeds. See docs/atlas-format.md.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { newDoc, serialize, deserialize } from '../src/state.js?v=2.8.0';
-import { MAT, MAT_NAMES, CELL, TILE } from '../src/terrain.js?v=2.8.0';
-import { ROAD_TYPES } from '../src/roads.js?v=2.8.0';
-import { PIPE_TYPES, WATER_PIPES, layUnderStreets, orientFlow, waterOutlets, lowestNode, highestNode, nearestNode, uphillPipes, openPipes } from '../src/underground.js?v=2.8.0';
-import { RESERVOIR_TYPES, WATER_STORES, ORES, oreTonnes, isShaft, reservoirArea, reservoirCapacity, reservoirDepth, reservoirHeight, circlePoints, connectedNodes, reattach, snapToWaterFirst, stormOutlets, hasWaterSource, isWell, wellInfo, wellNodes } from '../src/reservoirs.js?v=2.8.0';
-import { BrushStroke } from '../src/brush.js?v=2.8.0';
-import { mineReport, levelOf, slopeOf, mineIssues } from '../src/mines.js?v=2.8.0';
-import { PLACE_CATEGORIES, LABEL_KINDS, STYLES } from '../src/styles.js?v=2.8.0';
-import { generateBuildings, BUILDING_STYLES } from '../src/buildings.js?v=2.8.0';
-import { uid, densify, polylineLength, pointInPolygon, polygonArea, bbox, dist } from '../src/geom.js?v=2.8.0';
+import { newDoc, serialize, deserialize } from '../src/state.js?v=2.9.0';
+import { MAT, MAT_NAMES, CELL, TILE } from '../src/terrain.js?v=2.9.0';
+import { ROAD_TYPES } from '../src/roads.js?v=2.9.0';
+import { PIPE_TYPES, WATER_PIPES, LAY_ON, layAlong, removeAlong, layUnderStreets, orientFlow, uphillPipes, openPipes } from '../src/underground.js?v=2.9.0';
+import { RESERVOIR_TYPES, WATER_STORES, ORES, oreTonnes, isShaft, reservoirArea, reservoirCapacity, reservoirDepth, reservoirHeight, circlePoints, connectedNodes, reattach, snapToWaterFirst, stormOutlets, sewerOutlet, serveNetworks, isWell, wellInfo, wellNodes } from '../src/reservoirs.js?v=2.9.0';
+import { BrushStroke } from '../src/brush.js?v=2.9.0';
+import { mineReport, levelOf, slopeOf, mineIssues } from '../src/mines.js?v=2.9.0';
+import { PLACE_CATEGORIES, LABEL_KINDS, STYLES } from '../src/styles.js?v=2.9.0';
+import { generateBuildings, BUILDING_STYLES } from '../src/buildings.js?v=2.9.0';
+import { uid, densify, polylineLength, pointInPolygon, polygonArea, bbox, dist } from '../src/geom.js?v=2.9.0';
 
 class UsageError extends Error {}
 const fail = (msg) => { throw new UsageError(msg); };
@@ -87,16 +87,9 @@ function fillPolygon(T, poly, fn) {
   return n;
 }
 
-function sewerOutlet(doc, addPlant) {
-  const g = doc.underground, T = doc.terrain;
-  const plant = doc.places.find((p) => p.category === 'sewage');
-  if (plant) return { node: nearestNode(g, 'sewer', plant.x, plant.y), added: false };
-  const shore = waterOutlets(g, T, doc.roads, 'sewer');
-  const node = lowestNode(g, T, 'sewer', shore.length ? shore : null);
-  if (node && addPlant) { doc.places.push({ id: uid('p'), x: node.x, y: node.y, name: 'Sewage works', category: 'sewage' }); return { node, added: true }; }
-  return { node, added: false };
-}
 /** Depth or height in metres; 0 means the type's default. */
+/** The "lay" argument of add-road: which networks to lay under the road. */
+const layKinds = (a) => { const k = a.lay ?? []; if (!Array.isArray(k) || k.some((v) => !LAY_ON[v])) fail('give a list of water, sewer and storm'); return k; };
 const metres = (a, k, max) => { const v = num(a, k, 0); if (v < 0 || v > max) fail(`"${k}" must be between 0 and ${max} metres (0 = default)`); return v; };
 const reservoirOut = (doc, r) => ({
   id: r.id, type: r.type, ...(r.type === 'ore' ? { ore: r.ore } : {}), ...(r.name ? { name: r.name } : {}), area: Math.round(reservoirArea(r)), depth: reservoirDepth(r), height: reservoirHeight(r),
@@ -228,13 +221,19 @@ const COMMANDS = {
     },
   },
   'add-road': {
-    help: `Draw a road through points. {"pts":[[x,y],...],"type":"street","name":"Oak Street","zoned":true,"bridge":false,"tunnel":false,"width":0}. Types: ${Object.keys(ROAD_TYPES).join(', ')} (river = a water channel). Ends within 12 m of a road join it, and crossings become junctions. "zoned" (default on for street and avenue) lines the road with automatic buildings. Several points make a curve.`,
+    help: `Draw a road through points. {"pts":[[x,y],...],"type":"street","name":"Oak Street","zoned":true,"bridge":false,"tunnel":false,"width":0}. Types: ${Object.keys(ROAD_TYPES).join(', ')} (river = a water channel). Ends within 12 m of a road join it, and crossings become junctions. "zoned" (default on for street and avenue) lines the road with automatic buildings. Several points make a curve. "lay":["water","sewer","storm"] lays those pipes under it as well (${Object.entries(LAY_ON).map(([k, ts]) => `${k} under ${ts.join(', ')}`).join('; ')}), joined to the pipes already there; sewers and storm drains then flow as in lay-networks, without turning drawn pipes.`,
     run(doc, a) {
       const type = oneOf(a.type || 'street', ROAD_TYPES, 'road type');
-      const pts = points(a);
-      const edges = doc.roads.addRoad(pts, { type, name: a.name || '', zoned: a.zoned ?? !!ROAD_TYPES[type].zoned, width: a.width || 0, bridge: !!a.bridge, tunnel: !!a.tunnel }, { snap: a.snap ?? 12 });
+      const pts = points(a), kinds = layKinds(a), made = [];
+      if (kinds.length && a.tunnel) fail('pipes are not laid under tunnels: leave out "lay"');
+      const edges = doc.roads.addRoad(pts, { type, name: a.name || '', zoned: a.zoned ?? !!ROAD_TYPES[type].zoned, width: a.width || 0, bridge: !!a.bridge, tunnel: !!a.tunnel }, { snap: a.snap ?? 12, made });
       if (!edges.length) fail('road too short, or it starts and ends at the same place');
-      return { edges: edges.map((e) => e.id), length: round(polylineLength(pts)) };
+      const out = { edges: edges.map((e) => e.id), length: round(polylineLength(pts)) };
+      if (kinds.length) {
+        const pipes = layAlong(doc.underground, made.map((p) => ({ pts: p, type })), kinds);
+        Object.assign(out, { pipes: pipes.map((e) => e.id), addedPlaces: pipes.length ? serveNetworks(doc, kinds, (e) => !e.auto) : [] });
+      }
+      return out;
     },
   },
   'edit-road': {
@@ -411,15 +410,24 @@ const COMMANDS = {
       const kinds = a.kinds || ['water', 'sewer', 'storm'];
       for (const k of kinds) if (!['water', 'sewer', 'storm'].includes(k)) fail('"kinds" can hold water, sewer and storm');
       if (!doc.roads.edges.size) fail('draw some streets first: the networks follow them');
-      const g = doc.underground, T = doc.terrain, added = [];
-      const n = layUnderStreets(doc.roads, g, kinds);
-      if (kinds.includes('sewer')) { const o = sewerOutlet(doc, true); if (o.added) added.push('Sewage works'); if (o.node) orientFlow(g, T, 'sewer', [o.node.id]); }
-      if (kinds.includes('storm')) orientFlow(g, T, 'storm', stormOutlets(doc));
-      if (kinds.includes('water') && !hasWaterSource(doc)) {
-        const hi = highestNode(g, T, 'water');
-        if (hi) { doc.places.push({ id: uid('p'), x: hi.x, y: hi.y, name: 'Water tower', category: 'watertower' }); added.push('Water tower'); }
-      }
+      const g = doc.underground, T = doc.terrain;
+      const n = layUnderStreets(doc.roads, g, kinds), added = serveNetworks(doc, kinds);
       return { pipes: n, addedPlaces: added, needPumping: uphillPipes(g, T).size };
+    },
+  },
+  'lay-under-road': {
+    help: 'Lay pipes under existing roads, by {"id"} or {"name"} (every piece with that name): {"name":"Oak Street","kinds":["water","sewer","storm"]}. Any road type takes them. Stretches that already have that network are left as they are; the new pipes join the ones they meet, and sewers and storm drains then flow as in lay-networks, without turning drawn pipes.',
+    run(doc, a) {
+      const es = pick([...doc.roads.edges.values()], a, 'road'), kinds = layKinds({ lay: a.kinds || ['water', 'sewer', 'storm'] });
+      const pipes = layAlong(doc.underground, es.map((e) => ({ pts: doc.roads.edgePoints(e), type: null })), kinds);
+      return { pipes: pipes.map((e) => e.id), addedPlaces: pipes.length ? serveNetworks(doc, kinds, (e) => !e.auto) : [] };
+    },
+  },
+  'remove-under-road': {
+    help: 'Take pipes out from under existing roads, by {"id"} or {"name"}: {"name":"Oak Street","kinds":["sewer"]} (default all three). Laid and drawn pipes alike; a pipe running on past the road is cut at its end.',
+    run(doc, a) {
+      const es = pick([...doc.roads.edges.values()], a, 'road'), kinds = layKinds({ lay: a.kinds || ['water', 'sewer', 'storm'] });
+      return { removed: removeAlong(doc.underground, es.map((e) => ({ pts: doc.roads.edgePoints(e) })), kinds) };
     },
   },
   'set-flow': {
