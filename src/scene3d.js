@@ -1,12 +1,13 @@
 // Geometry for the 3D view, as plain typed arrays (no Three.js here, so it runs under Node tests).
 // World coordinates are metres with y pointing south; the 3D frame is x east, y up, z south,
 // centred on `origin` so the numbers stay small. `hy(h)` maps a terrain height to 3D y.
-import { CELL, MAT } from './terrain.js?v=2.9.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.9.0';
-import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon, polygonArea } from './geom.js?v=2.9.0';
-import { PIPE_TYPES, pipeDepth, endDepth, pipeLine, offsetLaid } from './underground.js?v=2.9.0';
-import { mineReport } from './mines.js?v=2.9.0';
-import { RESERVOIR_TYPES, topLevel, reservoirRings, reservoirHeight, connectedNodes, isWell, wellInfo } from './reservoirs.js?v=2.9.0';
+import { CELL, MAT } from './terrain.js?v=2.10.0';
+import { fieldsIn, rowRuns } from './fields.js?v=2.10.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.10.0';
+import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon, polygonArea } from './geom.js?v=2.10.0';
+import { PIPE_TYPES, pipeDepth, endDepth, pipeLine, offsetLaid } from './underground.js?v=2.10.0';
+import { mineReport } from './mines.js?v=2.10.0';
+import { RESERVOIR_TYPES, topLevel, reservoirRings, reservoirHeight, connectedNodes, isWell, wellInfo } from './reservoirs.js?v=2.10.0';
 
 /** 3D view options and their defaults (kept in preferences). */
 export const DEFAULT_3D = { relief: 1.5, hour: 15, shadows: true, trees: true, labels: true, contours: true, detail: 'normal' };
@@ -177,13 +178,18 @@ function segDist(px, py, ax, ay, bx, by) {
  * Tree positions: dense in forests, scattered in parks, never on roads, channels or water.
  * Returns [{ x, y, s, rot, kind }] with kind 0 = forest, 1 = park; at most `max` trees.
  */
-export function treePoints(doc, b, max = 40000) {
-  const T = doc.terrain, g = doc.roads;
+/** A test for points within `pad` metres of a road's edge (tunnels left out). */
+function roadTest(g, pad) {
   const segs = g.segmentHash(40, { skipTunnels: true });
-  const onRoad = (x, y) => {
-    for (const it of segs.query(x - 20, y - 20, x + 20, y + 20)) if (segDist(x, y, it.ax, it.ay, it.bx, it.by) < g.width(it.e) / 2 + 2.5) return true;
+  return (x, y) => {
+    for (const it of segs.query(x - 20, y - 20, x + 20, y + 20)) if (segDist(x, y, it.ax, it.ay, it.bx, it.by) < g.width(it.e) / 2 + pad) return true;
     return false;
   };
+}
+
+export function treePoints(doc, b, max = 40000) {
+  const T = doc.terrain;
+  const onRoad = roadTest(doc.roads, 2.5);
   const kinds = [{ mat: MAT.FOREST, spacing: 7, p: 0.6, seed: 31, kind: 0 }, { mat: MAT.PARK, spacing: 15, p: 0.35, seed: 47, kind: 1 }];
   const out = [];
   for (const k of kinds) {
@@ -203,6 +209,63 @@ export function treePoints(doc, b, max = 40000) {
   const keep = max / out.length, thinned = [];
   for (let i = 0; i < out.length; i++) if (Math.floor((i + 1) * keep) > Math.floor(i * keep)) thinned.push(out[i]);
   return thinned;
+}
+
+/**
+ * Ripe wheat on farmland: bands of crop, one row every `gap` metres, running the way each field's rows run on the 2D
+ * map (see fields.js), with a narrow furrow between rows and an uneven top. Rows stop short of a field's edge
+ * (leaving a track between fields) and are broken by roads and water. `tones` are crop colours [r, g, b] (0..1);
+ * each field takes one. At most about `max` row points are made: on a big map the rows spread out instead.
+ * Returns { positions, colors, indices, gap } in 3D coordinates, or null when there is no farmland.
+ */
+export function wheatRows(doc, b, hy, origin, tones, max = 120000) {
+  const T = doc.terrain, along = 4, edge = 2;
+  let farm = 0, all = 0;
+  for (let y = b.minY + 10; y < b.maxY; y += 20) for (let x = b.minX + 10; x < b.maxX; x += 20) { all++; if (T.materialAt(x, y) === MAT.FARMLAND) farm++; }
+  if (!farm) return null;
+  let gap = 2.4;
+  const est = ((b.maxX - b.minX) * (b.maxY - b.minY) * (farm / all)) / (gap * along);
+  if (est > max) gap *= est / max;
+  const base = gap * 0.46, top = gap * 0.3, h = Math.min(1.0, 0.45 + gap * 0.12);
+  const onRoad = roadTest(doc.roads, 0.8);
+  const ok = (x, y) => x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY && T.materialAt(x, y) === MAT.FARMLAND &&
+    T.heightAt(x, y) >= T.seaLevel && !onRoad(x, y);
+  const P = [], C = [], I = [];
+  const ox = origin.x, oy = origin.y;
+  /** Add triangle a b c, turned so its normal leans toward (wx, wy, wz). */
+  const tri = (a, b, c, wx, wy, wz) => {
+    const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
+    const vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (nx * wx + ny * wy + nz * wz < 0) I.push(a, c, b); else I.push(a, b, c);
+  };
+  const quad = (a, b, c, d) => { tri(a, b, c, 0, 1, 0); tri(a, c, d, 0, 1, 0); };
+  const put = (x, y, z, c, k) => { P.push(x - ox, y, z - oy); C.push(Math.min(1, c[0] * k), Math.min(1, c[1] * k), Math.min(1, c[2] * k)); return P.length / 3 - 1; };
+  const ground = (x, y) => hy(T.heightAt(x, y));
+  for (const f of fieldsIn(b)) {
+    const tone = tones[Math.min(tones.length - 1, Math.floor(f.tone * tones.length))];
+    const dx = Math.cos(f.angle), dz = Math.sin(f.angle), nx = -dz, ny = dx;
+    for (const run of rowRuns(f, gap, along, edge + base, ok)) {
+      let prev = null;
+      for (const p of run) {
+        const ix = Math.round(p.x * 4), iy = Math.round(p.y * 4);
+        const tall = h * (0.85 + hash2(ix, iy, 61) * 0.3), lean = (hash2(ix, iy, 67) - 0.5) * top * 0.5;
+        const lit = 0.96 + hash2(ix, iy, 71) * 0.12, y0 = ground(p.x, p.y);
+        const v = [
+          put(p.x - nx * base, ground(p.x - nx * base, p.y - ny * base) - 0.1, p.y - ny * base, tone, 0.62),
+          put(p.x - nx * (top - lean), y0 + tall * (0.9 + hash2(ix, iy, 73) * 0.1), p.y - ny * (top - lean), tone, lit),
+          put(p.x + nx * (top + lean), y0 + tall, p.y + ny * (top + lean), tone, lit * 1.04),
+          put(p.x + nx * base, ground(p.x + nx * base, p.y + ny * base) - 0.1, p.y + ny * base, tone, 0.62),
+        ];
+        if (prev) { quad(prev[0], v[0], v[1], prev[1]); quad(prev[1], v[1], v[2], prev[2]); quad(prev[2], v[2], v[3], prev[3]); }
+        else { tri(v[0], v[1], v[2], -dx, 0, -dz); tri(v[0], v[2], v[3], -dx, 0, -dz); }
+        prev = v;
+      }
+      tri(prev[0], prev[1], prev[2], dx, 0, dz); tri(prev[0], prev[2], prev[3], dx, 0, dz);
+    }
+  }
+  if (!I.length) return null;
+  return { positions: new Float32Array(P), colors: new Float32Array(C), indices: new Uint32Array(I), gap };
 }
 
 /**

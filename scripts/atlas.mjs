@@ -9,16 +9,16 @@
 // Coordinates are metres: x grows east, y grows SOUTH (as on screen). Heights are metres; sea level starts at 0.
 // The file is written only if every command succeeds. See docs/atlas-format.md.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { newDoc, serialize, deserialize } from '../src/state.js?v=2.9.0';
-import { MAT, MAT_NAMES, CELL, TILE } from '../src/terrain.js?v=2.9.0';
-import { ROAD_TYPES } from '../src/roads.js?v=2.9.0';
-import { PIPE_TYPES, WATER_PIPES, LAY_ON, layAlong, removeAlong, layUnderStreets, orientFlow, uphillPipes, openPipes } from '../src/underground.js?v=2.9.0';
-import { RESERVOIR_TYPES, WATER_STORES, ORES, oreTonnes, isShaft, reservoirArea, reservoirCapacity, reservoirDepth, reservoirHeight, circlePoints, connectedNodes, reattach, snapToWaterFirst, stormOutlets, sewerOutlet, serveNetworks, isWell, wellInfo, wellNodes } from '../src/reservoirs.js?v=2.9.0';
-import { BrushStroke } from '../src/brush.js?v=2.9.0';
-import { mineReport, levelOf, slopeOf, mineIssues } from '../src/mines.js?v=2.9.0';
-import { PLACE_CATEGORIES, LABEL_KINDS, STYLES } from '../src/styles.js?v=2.9.0';
-import { generateBuildings, BUILDING_STYLES } from '../src/buildings.js?v=2.9.0';
-import { uid, densify, polylineLength, pointInPolygon, polygonArea, bbox, dist } from '../src/geom.js?v=2.9.0';
+import { newDoc, serialize, deserialize } from '../src/state.js?v=2.10.0';
+import { MAT, MAT_NAMES, CELL, TILE } from '../src/terrain.js?v=2.10.0';
+import { ROAD_TYPES } from '../src/roads.js?v=2.10.0';
+import { PIPE_TYPES, WATER_PIPES, LAY_ON, layAlong, removeAlong, layUnderStreets, orientFlow, uphillPipes, openPipes } from '../src/underground.js?v=2.10.0';
+import { RESERVOIR_TYPES, WATER_STORES, ORES, oreTonnes, isShaft, reservoirArea, reservoirCapacity, reservoirDepth, reservoirHeight, circlePoints, connectedNodes, reattach, snapToWaterFirst, stormOutlets, sewerOutlet, serveNetworks, isWell, wellInfo, wellNodes } from '../src/reservoirs.js?v=2.10.0';
+import { BrushStroke } from '../src/brush.js?v=2.10.0';
+import { mineReport, levelOf, slopeOf, mineIssues } from '../src/mines.js?v=2.10.0';
+import { PLACE_CATEGORIES, LABEL_KINDS, STYLES } from '../src/styles.js?v=2.10.0';
+import { generateBuildings, BUILDING_STYLES } from '../src/buildings.js?v=2.10.0';
+import { uid, densify, polylineLength, pointInPolygon, polygonArea, bbox, dist } from '../src/geom.js?v=2.10.0';
 
 class UsageError extends Error {}
 const fail = (msg) => { throw new UsageError(msg); };

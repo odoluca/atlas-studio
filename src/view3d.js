@@ -1,23 +1,30 @@
-// 3D view (Three.js): terrain, water and parks are draped over the heightfield as a texture; roads are laid on it
+// 3D view (Three.js): terrain (grass green in every style), water and parks are draped over the heightfield as a texture; roads are laid on it
 // as geometry so they stay sharp; buildings are extruded (hospitals, police and fire stations stand out); forests and
-// parks get trees; sea-level water is a translucent slab; street names, places and labels float above as screen
+// parks get trees; farmland grows rows of wheat; sea-level water is a translucent slab; street names, places and labels float above as screen
 // labels that hide rather than overlap.
 // Loaded on demand the first time the 3D view opens. View only: editing stays in 2D.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.9.0';
-import { CanvasPainter, renderTerrain, renderRoads, FONT } from './render.js?v=2.9.0';
-import { mineReport } from './mines.js?v=2.9.0';
-import { tunnelFloors, reservoirArrays, reservoirLevels, shafts, shaftArrays, terrainGrid, skirtArrays, buildingArrays, treePoints, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y, roadRibbons, streetLabelAnchors, SERVICE_BUILDINGS, matchServiceBuildings, roofSignFrame, buildingTop } from './scene3d.js?v=2.9.0';
-import { RoadGraph } from './roads.js?v=2.9.0';
-import { pipeColor } from './underground.js?v=2.9.0';
-import { RESERVOIR_TYPES, reservoirColor, reservoirShape, reservoirAmount, reservoirLabel, labelPoint } from './reservoirs.js?v=2.9.0';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.10.0';
+import { CELL, MAT, maskOutlines } from './terrain.js?v=2.10.0';
+import { fieldsIn, rowSegments } from './fields.js?v=2.10.0';
+import { CanvasPainter, renderTerrain, renderRoads, worldToScreen, FONT } from './render.js?v=2.10.0';
+import { mineReport } from './mines.js?v=2.10.0';
+import { tunnelFloors, reservoirArrays, reservoirLevels, shafts, shaftArrays, terrainGrid, skirtArrays, buildingArrays, treePoints, wheatRows, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y, roadRibbons, streetLabelAnchors, SERVICE_BUILDINGS, matchServiceBuildings, roofSignFrame, buildingTop } from './scene3d.js?v=2.10.0';
+import { RoadGraph } from './roads.js?v=2.10.0';
+import { pipeColor } from './underground.js?v=2.10.0';
+import { RESERVOIR_TYPES, reservoirColor, reservoirShape, reservoirAmount, reservoirLabel, labelPoint } from './reservoirs.js?v=2.10.0';
 
 // Scene colours per map style (walls/roofs are lighter than the flat 2D footprints so they read in light and shade).
 const LOOK = {
-  atlas: { sky: '#cfe0ec', hemiSky: '#eef4fb', hemiGround: '#b9ad97', hemi: 0.95, sun: 3.0, sunColor: '#fffaf2', earth: '#c8b597', wall: '#ece7dc', roof: '#cbc3b3', crown: '#6f9a5c', park: '#86b36c', trunk: '#7b5b3e', water: '#7fb6dc', waterOpacity: 0.82 },
-  soft: { sky: '#e2ecf3', hemiSky: '#f4f8fc', hemiGround: '#cfc4ae', hemi: 1.1, sun: 2.8, sunColor: '#fffbf4', earth: '#d9c9ad', wall: '#f4efe6', roof: '#d9d0c1', crown: '#86ad72', park: '#9cc485', trunk: '#8a6a4c', water: '#9ccbe8', waterOpacity: 0.78 },
-  night: { sky: '#101827', hemiSky: '#8a9cc4', hemiGround: '#2a2c35', hemi: 2.6, sun: 2.2, sunColor: '#b4c6ea', earth: '#3a342b', wall: '#6a7388', roof: '#4e5566', crown: '#3d6650', park: '#4a7a5a', trunk: '#4a3b2e', water: '#24365a', waterOpacity: 0.85 },
+  atlas: { sky: '#cfe0ec', hemiSky: '#eef4fb', hemiGround: '#b9ad97', hemi: 0.95, sun: 3.0, sunColor: '#fffaf2', earth: '#c8b597', wall: '#ece7dc', roof: '#cbc3b3', crown: '#6f9a5c', park: '#86b36c', trunk: '#7b5b3e', water: '#7fb6dc', waterOpacity: 0.82,
+    wheat: ['#d3ab55', '#ddbb66', '#c79c46', '#d8b45c', '#bcae5e'], track: '#a88a58', grass: '#d2e3b5' },
+  soft: { sky: '#e2ecf3', hemiSky: '#f4f8fc', hemiGround: '#cfc4ae', hemi: 1.1, sun: 2.8, sunColor: '#fffbf4', earth: '#d9c9ad', wall: '#f4efe6', roof: '#d9d0c1', crown: '#86ad72', park: '#9cc485', trunk: '#8a6a4c', water: '#9ccbe8', waterOpacity: 0.78,
+    wheat: ['#ddbd6e', '#e6c97f', '#d3ae5f', '#e0c274', '#c9bd74'], track: '#b89d70', grass: '#dfebca' },
+  meadow: { sky: '#cfe0ec', hemiSky: '#eef4fb', hemiGround: '#a9b48f', hemi: 0.95, sun: 3.0, sunColor: '#fffaf2', earth: '#c8b597', wall: '#ece7dc', roof: '#cbc3b3', crown: '#5f8f4e', park: '#7fae66', trunk: '#7b5b3e', water: '#7fb6dc', waterOpacity: 0.82,
+    wheat: ['#d3ab55', '#ddbb66', '#c79c46', '#d8b45c', '#bcae5e'], track: '#a88a58', grass: '#d2e3b5' },
+  night: { sky: '#101827', hemiSky: '#8a9cc4', hemiGround: '#2a2c35', hemi: 2.6, sun: 2.2, sunColor: '#b4c6ea', earth: '#3a342b', wall: '#6a7388', roof: '#4e5566', crown: '#3d6650', park: '#4a7a5a', trunk: '#4a3b2e', water: '#24365a', waterOpacity: 0.85,
+    wheat: ['#6f603c', '#786842', '#655535', '#71633e', '#5f5f3c'], track: '#4a4032', grass: '#222c22' },
 };
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -243,6 +250,7 @@ export class View3D {
 
     // Trees
     if (o.trees && doc.settings.showTrees !== false) this.addTrees(doc, b, hy, L);
+    if (o.trees) this.addWheat(doc, b, hy, L, o.detail === 'high' ? 250000 : 120000);
 
     // Places and labels
     if (o.labels) this.addMarks(doc, hy, S, tankLevels);
@@ -269,12 +277,14 @@ export class View3D {
     const tw = Math.max(2, Math.round(W * scale)), th = Math.max(2, Math.round(H * scale));
     const cv = document.createElement('canvas'); cv.width = tw; cv.height = th;
     const ctx = cv.getContext('2d');
-    ctx.fillStyle = S.land; ctx.fillRect(0, 0, tw, th);
+    const L = LOOK[doc.settings.style] || LOOK.atlas;
+    ctx.fillStyle = L.grass; ctx.fillRect(0, 0, tw, th);
     const view = { cx: (b.minX + b.maxX) / 2, cy: (b.minY + b.maxY) / 2, scale, w: tw, h: th, rot: 0 };
     const painter = new CanvasPainter(ctx, view);
     // Real lighting shades the relief, so the baked hillshade is left out.
     const d = { ...doc, settings: { ...doc.settings, showHillshade: false, showContours: !!(o.contours && doc.settings.showContours), contourLabels: false } };
-    renderTerrain(painter, d, b, scale, { canvasFactory: (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }, maxSamples: Math.min(2000, Math.max(tw, th) / 2) });
+    renderTerrain(painter, d, b, scale, { colors: { land: L.grass }, canvasFactory: (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }, maxSamples: Math.min(2000, Math.max(tw, th) / 2) });
+    this.paintFields(painter, doc, b, L, Math.min(2000, Math.max(tw, th) / 2));
     // Roads are geometry now; only tunnels stay painted on the ground, faded as in 2D
     const tunnels = new RoadGraph();
     for (const e of doc.roads.edges.values()) if (e.tunnel) { for (const id of [e.a, e.b]) { const n = doc.roads.nodes.get(id); tunnels.nodes.set(id, { id, x: n.x, y: n.y }); } tunnels.edges.set(e.id, e); }
@@ -283,6 +293,53 @@ export class View3D {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     return tex;
+  }
+
+  /**
+   * Farmland on the ground texture as wheat: each field one crop colour, with darker furrows along its rows and a
+   * track round its edge. Seen between the wheat rows, and in their place when trees and crops are off.
+   */
+  paintFields(painter, doc, b, L, maxSamples) {
+    const T = doc.terrain, view = painter.view, ctx = painter.ctx, scale = view.scale;
+    const W = b.maxX - b.minX, H = b.maxY - b.minY;
+    const step = Math.max(CELL / 2, Math.max(W, H) / maxSamples);
+    const nx = Math.ceil(W / step) + 3, ny = Math.ceil(H / step) + 3, x0 = b.minX - step, y0 = b.minY - step;
+    const { m } = T.sample(x0, y0, step, nx, ny);
+    const { lines } = maskOutlines(step, x0, y0, step, nx, ny, (k) => m[k] === MAT.FARMLAND);
+    if (!lines.length) return;
+    ctx.save();
+    painter._path(lines, true);
+    ctx.clip('evenodd');
+    const gap = Math.max(2.6, 3 / scale), S = (p) => worldToScreen(view, p.x, p.y);
+    for (const f of fieldsIn(b)) {
+      ctx.beginPath();
+      f.poly.forEach((p, k) => { const q = S(p); if (k) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+      ctx.closePath();
+      ctx.fillStyle = L.wheat[Math.min(L.wheat.length - 1, Math.floor(f.tone * L.wheat.length))];
+      ctx.fill();
+      ctx.strokeStyle = L.track; ctx.lineWidth = Math.max(1, 4 * scale);
+      ctx.stroke();
+      ctx.globalAlpha = 0.45; ctx.lineWidth = Math.max(1, gap * 0.3 * scale);
+      ctx.beginPath();
+      for (const r of rowSegments(f, gap, 2).rows) { const a = S(r.a), c = S(r.b); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  /** Rows of wheat on farmland, one mesh; hidden with the trees in the underground view. */
+  addWheat(doc, b, hy, L, max) {
+    const w = wheatRows(doc, b, hy, this.origin, L.wheat.map(rgb), max);
+    if (!w) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(w.positions, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(w.colors, 3));
+    g.setIndex(new THREE.BufferAttribute(w.indices, 1));
+    g.computeVertexNormals();
+    const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    this.treeMeshes.push(mesh); this.content.add(mesh);
   }
 
   addTrees(doc, b, hy, L) {

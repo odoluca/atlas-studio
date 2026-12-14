@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Terrain, MAT } from '../src/terrain.js';
+import { fieldAt, fieldPolygon } from '../src/fields.js';
+import { pointInPolygon } from '../src/geom.js';
 import { RoadGraph } from '../src/roads.js';
-import { terrainGrid, skirtArrays, triangulate, buildingArrays, treePoints, bridgeDecks, sunVector, LEVEL_H } from '../src/scene3d.js';
+import { terrainGrid, skirtArrays, triangulate, buildingArrays, treePoints, wheatRows, bridgeDecks, sunVector, LEVEL_H } from '../src/scene3d.js';
 
 const hy = (h) => h;
 
@@ -168,4 +170,45 @@ test('hospitals, police and fire stations claim their building and rise above th
   const f = roofSignFrame([{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 10 }, { x: 0, y: 10 }]);
   assert.equal(f.x, 20); assert.equal(f.y, 5); assert.equal(f.angle, 0);
   assert.ok(Math.abs(f.size - 6) < 1e-9);
+});
+
+test('farmland grows rows of wheat that face up, follow each field and stop at roads', () => {
+  const T = new Terrain();
+  T.applyMaterial(0, 0, 150, MAT.FARMLAND);
+  const doc = { terrain: T, roads: new RoadGraph() };
+  const b = { minX: -200, minY: -200, maxX: 200, maxY: 200 }, origin = { x: 0, y: 0 };
+  const tones = [[0.8, 0.65, 0.3], [0.85, 0.7, 0.35]];
+  assert.equal(wheatRows({ terrain: new Terrain(), roads: new RoadGraph() }, b, hy, origin, tones), null);
+  const w = wheatRows(doc, b, hy, origin, tones);
+  assert.ok(w.indices.length > 3000);
+  assert.equal(w.colors.length, w.positions.length);
+  const P = w.positions, I = w.indices;
+  let up = 0;
+  for (let t = 0; t < I.length; t += 3) {
+    const n = normal(Float32Array.from([...I.slice(t, t + 3)].flatMap((k) => [P[k * 3], P[k * 3 + 1], P[k * 3 + 2]])), 0);
+    if (Math.abs(n[1]) > 0.05 * Math.hypot(...n)) { assert.ok(n[1] > 0); up++; }      // slopes face up; end caps stand upright
+  }
+  assert.ok(up > I.length / 3 * 0.9);
+  // every point is on farmland, and ridge tops stand above the ground
+  for (let k = 0; k < P.length; k += 3) assert.ok(Math.hypot(P[k], P[k + 2]) < 156);
+  assert.ok(Math.max(...P.filter((_, k) => k % 3 === 1)) > 0.8);
+  // ridges run the way their field's rows run, and stay off the tracks between fields
+  let along = 0, across = 0;
+  for (let t = 0; t < I.length; t += 3) {
+    const e = [I[t], I[t + 1], I[t + 2]], cx = e.reduce((v, k) => v + P[k * 3], 0) / 3, cz = e.reduce((v, k) => v + P[k * 3 + 2], 0) / 3;
+    const f = fieldAt(cx, cz), ux = Math.cos(f.angle), uz = Math.sin(f.angle);
+    const proj = (dx, dz) => e.map((k) => P[k * 3] * dx + P[k * 3 + 2] * dz);
+    const span = (v) => Math.max(...v) - Math.min(...v);
+    along = Math.max(along, span(proj(ux, uz))); across = Math.max(across, span(proj(-uz, ux)));
+    const inner = fieldPolygon(f, 1.9);
+    for (const k of e) assert.ok(pointInPolygon(P[k * 3], P[k * 3 + 2], inner));
+  }
+  assert.ok(along >= 3 && across <= w.gap, 'ridges run along their field\'s rows');
+  // a road clears a strip through the field
+  doc.roads.addRoad([{ x: -200, y: 1 }, { x: 200, y: 1 }], { type: 'avenue' });
+  const r = wheatRows(doc, b, hy, origin, tones), half = doc.roads.width([...doc.roads.edges.values()][0]) / 2;
+  for (let k = 0; k < r.positions.length; k += 3) assert.ok(Math.abs(r.positions[k + 2] - 1) > half - 1.5);
+  // big maps spread the rows out instead of growing without bound
+  const few = wheatRows(doc, b, hy, origin, tones, 2000);
+  assert.ok(few.gap > w.gap && few.positions.length / 12 < 2000 * 1.3);
 });

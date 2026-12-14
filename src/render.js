@@ -1,12 +1,13 @@
 // Scene renderer with Canvas and SVG painters. All geometry passed to painters is in world meters.
-import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.9.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.9.0';
+import { CELL, MAT, maskOutlines, isolines, cellRanges, hillshade } from './terrain.js?v=2.10.0';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.10.0';
 export { roadGeometry };
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.9.0';
-import { chaikin, polylineLength, pointAlong, closestOnPolyline, hash2 } from './geom.js?v=2.9.0';
-import { PIPE_TYPES, pipeColor, pipeDepth, tunnelColor, pipeLine, uphillPipes, flowSinks, nearWater, offsetLaid } from './underground.js?v=2.9.0';
-import { RESERVOIR_TYPES, reservoirShape, reservoirRings, reservoirColor, reservoirCapacity, reservoirAmount, reservoirLabel, labelPoint, isWell, wellInfo } from './reservoirs.js?v=2.9.0';
-import { mineReport, slopeOf } from './mines.js?v=2.9.0';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.10.0';
+import { fieldsIn, rowRuns } from './fields.js?v=2.10.0';
+import { chaikin, polylineLength, pointAlong, closestOnPolyline, hash2 } from './geom.js?v=2.10.0';
+import { PIPE_TYPES, pipeColor, pipeDepth, tunnelColor, pipeLine, uphillPipes, flowSinks, nearWater, offsetLaid } from './underground.js?v=2.10.0';
+import { RESERVOIR_TYPES, reservoirShape, reservoirRings, reservoirColor, reservoirCapacity, reservoirAmount, reservoirLabel, labelPoint, isWell, wellInfo } from './reservoirs.js?v=2.10.0';
+import { mineReport, slopeOf } from './mines.js?v=2.10.0';
 
 export const FONT = "'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif";
 
@@ -192,7 +193,7 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
  * region {minX,minY,maxX,maxY}; scale px/m used to pick sampling density.
  */
 export function renderTerrain(painter, doc, region, scale, opts = {}) {
-  const S = STYLES[doc.settings.style] || STYLES.atlas;
+  const S = { ...(STYLES[doc.settings.style] || STYLES.atlas), ...opts.colors }; // opts.colors: e.g. { land } for the 3D ground
   const T = doc.terrain;
   const maxSamples = opts.maxSamples || 520;
   const W = region.maxX - region.minX, H = region.maxY - region.minY;
@@ -231,37 +232,12 @@ export function renderTerrain(painter, doc, region, scale, opts = {}) {
     }
   }
 
-  // Farmland field lines: a patchwork of blocks with alternating row direction
-  if (scale >= 0.45) {
-    const rowGap = 6, stepAlong = 6, block = 180;
-    const lines = [];
-    const i0 = Math.floor(region.minX / rowGap) - 1, i1 = Math.ceil(region.maxX / rowGap) + 1;
-    const j0 = Math.floor(region.minY / rowGap) - 1, j1 = Math.ceil(region.maxY / rowGap) + 1;
-    if ((i1 - i0) * (j1 - j0) < 1000000) {
-      const horizontal = (x, y) => hash2(Math.floor(x / block), Math.floor(y / block), 11) < 0.5;
-      const farm = (x, y) => T.materialAt(x, y) === MAT.FARMLAND;
-      for (let j = j0; j <= j1; j++) {
-        const y = j * rowGap + rowGap / 2;
-        let run = null;
-        for (let x = region.minX; x <= region.maxX + stepAlong; x += stepAlong) {
-          const on = farm(x, y) && horizontal(x, y);
-          if (on) { if (!run) run = [{ x, y }]; else run.push({ x, y }); }
-          else if (run) { if (run.length > 1) lines.push(run); run = null; }
-        }
-        if (run && run.length > 1) lines.push(run);
-      }
-      for (let i = i0; i <= i1; i++) {
-        const x = i * rowGap + rowGap / 2;
-        let run = null;
-        for (let y = region.minY; y <= region.maxY + stepAlong; y += stepAlong) {
-          const on = farm(x, y) && !horizontal(x, y);
-          if (on) { if (!run) run = [{ x, y }]; else run.push({ x, y }); }
-          else if (run) { if (run.length > 1) lines.push(run); run = null; }
-        }
-        if (run && run.length > 1) lines.push(run);
-      }
-      if (lines.length) painter.strokePolys(lines, { color: S.farmLine, width: 0, px: 1, cap: 'butt', alpha: 0.8 });
-    }
+  // Farmland field lines: a patchwork of uneven fields, each with its own row direction
+  if (scale >= 0.45 && ((region.maxX - region.minX) * (region.maxY - region.minY)) / 36 < 1000000) {
+    const lines = [], m = 6;
+    const ok = (x, y) => x >= region.minX - m && x <= region.maxX + m && y >= region.minY - m && y <= region.maxY + m && T.materialAt(x, y) === MAT.FARMLAND;
+    for (const f of fieldsIn(region)) lines.push(...rowRuns(f, 6, 6, 2, ok));
+    if (lines.length) painter.strokePolys(lines, { color: S.farmLine, width: 0, px: 1, cap: 'butt', alpha: 0.8 });
   }
 
   // Hillshade overlay

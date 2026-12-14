@@ -3,10 +3,10 @@
 // doc.underground; each depth is a layer of its own, so levels cross without meeting and only shafts link them. Joined
 // tunnels form a level, which is flat however the ground above it rises. A sloped tunnel has slope: the depth at each of its
 // points. It links what its ends touch: levels, shafts and other slopes; depth 0 is an entrance at the surface. Ore deposits are reservoirs of type 'ore'.
-import { roadGeometry, evenSlope } from './roads.js?v=2.9.0';
-import { pipeDepth, endDepth, lineWith } from './underground.js?v=2.9.0';
-import { densify, closestOnPolyline, polylineLength, bbox, dist } from './geom.js?v=2.9.0';
-import { RESERVOIR_TYPES, isShaft, insideReservoir, topLevel, reservoirHeight } from './reservoirs.js?v=2.9.0';
+import { roadGeometry, evenSlope } from './roads.js?v=2.10.0';
+import { pipeDepth, endDepth, lineWith } from './underground.js?v=2.10.0';
+import { densify, closestOnPolyline, polylineLength, bbox, dist } from './geom.js?v=2.10.0';
+import { RESERVOIR_TYPES, isShaft, insideReservoir, topLevel, reservoirHeight } from './reservoirs.js?v=2.10.0';
 
 const SHAFT_DEPTH = 60, SUMP = 5, SHAFT_TOL = 3, TUNNEL_H = 3, COVER = 5;
 

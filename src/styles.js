@@ -60,6 +60,26 @@ export const STYLES = {
     grid: 'rgba(255,255,255,0.06)', selection: '#5aa9ff', ui: '#5aa9ff',
     compassBg: 'rgba(29,33,41,0.85)', compassRing: '#7d7a70', compassNorth: '#ff7a5c', compassSouth: '#b9b4a8', compassText: '#f1ede4',
   },
+  meadow: {
+    label: 'Meadow',
+    land: '#e3eed3', park: '#c6e1ad', forest: '#93bf7c', forestDot: '#6f9f5c', sand: '#f3e7c4', water: '#a9d0ea', waterEdge: '#8ebedf', paved: '#e3e2dc', farmland: '#f0ebc8', farmLine: '#ddd4a4', roundaboutIsland: '#c6e1ad',
+    contour: '#b38b5d', contourIndex: '#9c7246', contourLabel: '#8a6238', contourAlpha: 0.55,
+    hillshadeDark: 'rgba(60,45,30,1)', hillshadeLight: 'rgba(255,255,255,1)', hillshadeStrength: 0.35,
+    building: '#dad5cb', buildingEdge: '#c7c1b4',
+    roads: {
+      path:    { fill: '#ffffff', casing: '#c4c8b6', dash: [6, 4] },
+      street:  { fill: '#ffffff', casing: '#c8cbbc' },
+      avenue:  { fill: '#fdf2c8', casing: '#e0c98a' },
+      highway: { fill: '#f8c56a', casing: '#d9a24a' },
+      rail:    { fill: '#9a9a9a', casing: '#ffffff', rail: true },
+      river:   { fill: '#a9d0ea', casing: '#8ebedf', water: true },
+    },
+    roadLabel: '#4e4a42', roadLabelHalo: '#ffffff',
+    labelColors: { city: '#2a2622', district: '#6c655b', water: '#3f7ca3', park: '#3c6a2e', halo: '#ffffff' },
+    place: { pin: '#e8613c', text: '#3a3631', halo: '#ffffff' },
+    grid: 'rgba(0,0,0,0.06)', selection: '#1f7ae0', ui: '#1f7ae0',
+    compassBg: 'rgba(255,255,255,0.88)', compassRing: '#7f8a72', compassNorth: '#d9462f', compassSouth: '#5f5b53', compassText: '#2a2622',
+  },
 };
 
 export const PLACE_CATEGORIES = {

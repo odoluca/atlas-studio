@@ -75,7 +75,7 @@ A batch is a JSON array of steps; each step is `{"cmd": <command>, ...its argume
 | `ground` | `x`,`y` or `pts` | Height, material and water at points. |
 | `check` | | `clean` plus a list of `issues`: unknown categories, places in the sea, roads through water without a bridge, sewers that run uphill, dry wells, shafts that stop above their tunnels. |
 | `rename` | `name` | |
-| `settings` | any of `style` (atlas, soft, night), `contourInterval`, `showContours`, `contourLabels`, `showHillshade`, `exaggeration`, `showTrees`, `showCompass`, `originLat`, `originLon`, `northBearing`, `autoBuildings`, `buildingStyle`, `buildingDensity` | Map settings. |
+| `settings` | any of `style` (atlas, soft, night, meadow), `contourInterval`, `showContours`, `contourLabels`, `showHillshade`, `exaggeration`, `showTrees`, `showCompass`, `originLat`, `originLon`, `northBearing`, `autoBuildings`, `buildingStyle`, `buildingDensity` | Map settings. |
 | `sea-level` | `level` | Ground below this height is sea. |
 | `terrain` | `mode` (raise, lower, flatten, smooth, raiseTo); a brush `x`,`y`,`r` or a stroke `pts`,`r`; or an area `polygon`; `amount`, `hardness` (0–1), `target` | raise / lower by `amount` m at the brush centre, fading to its edge; flatten toward `target`; raiseTo lifts to `target` and never lowers; smooth evens out bumps (brush only). |
 | `paint` | `material` (land, park, forest, sand, water, paved, farmland); `x`,`y`,`r`, or `pts`,`r`, or `polygon` | Ground material. `land` erases. `water` makes lakes and ponds at any height; the sea comes from height. |

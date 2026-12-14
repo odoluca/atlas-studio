@@ -1,10 +1,10 @@
 // Georeferenced exports: GeoJSON, OpenStreetMap XML, and an ESRI ASCII grid of the terrain.
-import { CELL, MAT, maskOutlines, isolines, cellRanges, TILE, TILE_M } from './terrain.js?v=2.9.0';
-import { roadGeometry } from './roads.js?v=2.9.0';
-import { pipeDepth } from './underground.js?v=2.9.0';
-import { mineReport } from './mines.js?v=2.9.0';
-import { isShaft, oreTonnes, reservoirRings, reservoirDepth, reservoirHeight, reservoirCapacity, isWell, wellInfo } from './reservoirs.js?v=2.9.0';
-import { chaikin, pointInPolygon, polygonArea, bbox } from './geom.js?v=2.9.0';
+import { CELL, MAT, maskOutlines, isolines, cellRanges, TILE, TILE_M } from './terrain.js?v=2.10.0';
+import { roadGeometry } from './roads.js?v=2.10.0';
+import { pipeDepth } from './underground.js?v=2.10.0';
+import { mineReport } from './mines.js?v=2.10.0';
+import { isShaft, oreTonnes, reservoirRings, reservoirDepth, reservoirHeight, reservoirCapacity, isWell, wellInfo } from './reservoirs.js?v=2.10.0';
+import { chaikin, pointInPolygon, polygonArea, bbox } from './geom.js?v=2.10.0';
 
 const M_PER_DEG = 111320;
 
