@@ -1,8 +1,8 @@
 // The brush for aquifers and ore deposits. They are natural, so their edge is painted instead of drawn corner by corner:
 // strokes add to it or cut it back. While a stroke runs the outline lives on a fine grid holding the distance to the edge (negative
 // inside), which is turned back into smooth outlines with holes after every move.
-import { uid, polygonArea, pointInPolygon, bbox, simplify } from './geom.js?v=2.10.0';
-import { RESERVOIR_TYPES, reservoirRings, insideReservoir, wallDistance2 } from './reservoirs.js?v=2.10.0';
+import { uid, polygonArea, pointInPolygon, bbox, simplify } from './geom.js?v=2.10.1';
+import { RESERVOIR_TYPES, reservoirRings, insideReservoir, wallDistance2 } from './reservoirs.js?v=2.10.1';
 
 const MAX_CELLS = 1e6, GOOD_CELLS = 1.5e5;
 

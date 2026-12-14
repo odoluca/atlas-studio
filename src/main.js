@@ -1,20 +1,20 @@
 // Atlas Studio editor: view, tools, panels, history, autosave, export.
-import { newDoc, serialize, deserialize, History } from './state.js?v=2.10.0';
-import { MAT } from './terrain.js?v=2.10.0';
-import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.10.0';
-import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.10.0';
-import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.10.0';
-import { depthText, CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.10.0';
-import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.10.0';
-import { makeExample } from './sample.js?v=2.10.0';
-import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.10.0';
-import { APP_VERSION } from './version.js?v=2.10.0';
-import { DEFAULT_3D } from './scene3d.js?v=2.10.0';
-import { PIPE_TYPES, WATER_PIPES, pipeDepth, tunnelColor, pipeColor, pipeLine, slopePipe, setDepthAt, layUnderStreets, layAlong, laidUnder, removeAlong, pinPipes, followRoads, LAY_ON, orientFlow, uphillPipes, reverseEdge } from './underground.js?v=2.10.0';
-import { RESERVOIR_TYPES, WATER_STORES, ORES, oreTonnes, formatTonnes, reservoirLabel, isShaft, reservoirRings, reservoirArea, insideReservoir, wallDistance2, moveReservoir, reservoirCapacity, reservoirHeight, reservoirsToJSON, reservoirsFromJSON, formatVolume, circlePoints, snapToWater, snapToWaterFirst, connectedNodes, reattach, stormOutlets, sewerOutlet, serveNetworks, isWell, wellInfo, wellNodes, snapToTunnel } from './reservoirs.js?v=2.10.0';
-import { BrushStroke } from './brush.js?v=2.10.0';
-import { mineReport, levelOf, slopeOf, shaftNodes, makeSloped, makeLevel, setLevelDepth } from './mines.js?v=2.10.0';
-import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength, bbox } from './geom.js?v=2.10.0';
+import { newDoc, serialize, deserialize, History } from './state.js?v=2.10.1';
+import { MAT } from './terrain.js?v=2.10.1';
+import { ROAD_TYPES, RoadGraph, gridLines } from './roads.js?v=2.10.1';
+import { generateBuildings, BUILDING_STYLES } from './buildings.js?v=2.10.1';
+import { STYLES, PLACE_OPTIONS, LABEL_KINDS } from './styles.js?v=2.10.1';
+import { depthText, CanvasPainter, SvgPainter, renderTerrain, renderRoads, renderBuildings, renderRoadLabels, renderPlaces, renderLabels, renderScene, renderCompass, renderUnderground, renderUndergroundVeil, pipeDrawGeometry, worldToScreen, screenToWorld, viewBounds, roadGeometry } from './render.js?v=2.10.1';
+import { saveAutosave, loadAutosave, download, pickFile, prefs } from './storage.js?v=2.10.1';
+import { makeExample } from './sample.js?v=2.10.1';
+import { toGeoJSON, toOSM, toAsciiGrid } from './exporters.js?v=2.10.1';
+import { APP_VERSION } from './version.js?v=2.10.1';
+import { DEFAULT_3D } from './scene3d.js?v=2.10.1';
+import { PIPE_TYPES, WATER_PIPES, pipeDepth, tunnelColor, pipeColor, pipeLine, slopePipe, setDepthAt, layUnderStreets, layAlong, laidUnder, removeAlong, pinPipes, followRoads, LAY_ON, orientFlow, uphillPipes, reverseEdge } from './underground.js?v=2.10.1';
+import { RESERVOIR_TYPES, WATER_STORES, ORES, oreTonnes, formatTonnes, reservoirLabel, isShaft, reservoirRings, reservoirArea, insideReservoir, wallDistance2, moveReservoir, reservoirCapacity, reservoirHeight, reservoirsToJSON, reservoirsFromJSON, formatVolume, circlePoints, snapToWater, snapToWaterFirst, connectedNodes, reattach, stormOutlets, sewerOutlet, serveNetworks, isWell, wellInfo, wellNodes, snapToTunnel } from './reservoirs.js?v=2.10.1';
+import { BrushStroke } from './brush.js?v=2.10.1';
+import { mineReport, levelOf, slopeOf, shaftNodes, makeSloped, makeLevel, setLevelDepth } from './mines.js?v=2.10.1';
+import { dist, dist2, closestOnPolyline, uid, simplify, clamp, pointInPolygon, polygonArea, polylineLength, bbox } from './geom.js?v=2.10.1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1915,7 +1915,7 @@ class App {
       if (!this.view3d) {
         this._3dLoading = true;
         this.status('Loading 3D view…');
-        try { const { View3D } = await import('./view3d.js?v=2.10.0'); this.view3d = new View3D($('canvasWrap')); }
+        try { const { View3D } = await import('./view3d.js?v=2.10.1'); this.view3d = new View3D($('canvasWrap')); }
         catch (e) { console.error(e); this.toast('The 3D view is not available in this browser: ' + (e.message || e)); return; }
         finally { this._3dLoading = false; }
       }

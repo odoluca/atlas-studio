@@ -5,15 +5,15 @@
 // Loaded on demand the first time the 3D view opens. View only: editing stays in 2D.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.10.0';
-import { CELL, MAT, maskOutlines } from './terrain.js?v=2.10.0';
-import { fieldsIn, rowSegments } from './fields.js?v=2.10.0';
-import { CanvasPainter, renderTerrain, renderRoads, worldToScreen, FONT } from './render.js?v=2.10.0';
-import { mineReport } from './mines.js?v=2.10.0';
-import { tunnelFloors, reservoirArrays, reservoirLevels, shafts, shaftArrays, terrainGrid, skirtArrays, buildingArrays, treePoints, wheatRows, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y, roadRibbons, streetLabelAnchors, SERVICE_BUILDINGS, matchServiceBuildings, roofSignFrame, buildingTop } from './scene3d.js?v=2.10.0';
-import { RoadGraph } from './roads.js?v=2.10.0';
-import { pipeColor } from './underground.js?v=2.10.0';
-import { RESERVOIR_TYPES, reservoirColor, reservoirShape, reservoirAmount, reservoirLabel, labelPoint } from './reservoirs.js?v=2.10.0';
+import { STYLES, PLACE_CATEGORIES, LABEL_KINDS } from './styles.js?v=2.10.1';
+import { CELL, MAT, maskOutlines } from './terrain.js?v=2.10.1';
+import { fieldsIn, rowSegments } from './fields.js?v=2.10.1';
+import { CanvasPainter, renderTerrain, renderRoads, worldToScreen, FONT } from './render.js?v=2.10.1';
+import { mineReport } from './mines.js?v=2.10.1';
+import { tunnelFloors, reservoirArrays, reservoirLevels, shafts, shaftArrays, terrainGrid, skirtArrays, buildingArrays, treePoints, wheatRows, bridgeDecks, deckArrays, sunVector, pipeArrays, WATER_Y, roadRibbons, streetLabelAnchors, SERVICE_BUILDINGS, matchServiceBuildings, roofSignFrame, buildingTop } from './scene3d.js?v=2.10.1';
+import { RoadGraph } from './roads.js?v=2.10.1';
+import { pipeColor } from './underground.js?v=2.10.1';
+import { RESERVOIR_TYPES, reservoirColor, reservoirShape, reservoirAmount, reservoirLabel, labelPoint } from './reservoirs.js?v=2.10.1';
 
 // Scene colours per map style (walls/roofs are lighter than the flat 2D footprints so they read in light and shade).
 const LOOK = {
@@ -283,8 +283,12 @@ export class View3D {
     const painter = new CanvasPainter(ctx, view);
     // Real lighting shades the relief, so the baked hillshade is left out.
     const d = { ...doc, settings: { ...doc.settings, showHillshade: false, showContours: !!(o.contours && doc.settings.showContours), contourLabels: false } };
-    renderTerrain(painter, d, b, scale, { colors: { land: L.grass }, canvasFactory: (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }, maxSamples: Math.min(2000, Math.max(tw, th) / 2) });
-    this.paintFields(painter, doc, b, L, Math.min(2000, Math.max(tw, th) / 2));
+    const samples = Math.min(2000, Math.max(tw, th) / 2);
+    renderTerrain(painter, d, b, scale, {
+      colors: { land: L.grass }, maxSamples: samples,
+      canvasFactory: (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; },
+      underWater: () => this.paintFields(painter, doc, b, L, samples), // rivers, lakes and contours stay on top
+    });
     // Roads are geometry now; only tunnels stay painted on the ground, faded as in 2D
     const tunnels = new RoadGraph();
     for (const e of doc.roads.edges.values()) if (e.tunnel) { for (const id of [e.a, e.b]) { const n = doc.roads.nodes.get(id); tunnels.nodes.set(id, { id, x: n.x, y: n.y }); } tunnels.edges.set(e.id, e); }

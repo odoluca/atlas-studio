@@ -3,9 +3,9 @@
 // Wells are places of category 'well' (with an optional depth) that reach down into an aquifer.
 // Reservoirs live in doc.reservoirs: { id, type, pts: [{x,y}], name, depth, height } plus shape: 'circle', cx, cy, r for
 // round ones. An aquifer painted with the brush has painted: true and may have holes: [[{x,y}], ...]. depth is the cover over the top and height the inside height, in metres (0 = the type's default).
-import { uid, polygonArea, pointInPolygon, bbox, chaikin, closestOnPolyline } from './geom.js?v=2.10.0';
-import { waterOutlets, lowestNode, nearestNode, orientFlow, pipeDepth } from './underground.js?v=2.10.0';
-import { roadGeometry } from './roads.js?v=2.10.0';
+import { uid, polygonArea, pointInPolygon, bbox, chaikin, closestOnPolyline } from './geom.js?v=2.10.1';
+import { waterOutlets, lowestNode, nearestNode, orientFlow, pipeDepth } from './underground.js?v=2.10.1';
+import { roadGeometry } from './roads.js?v=2.10.1';
 
 /**
  * layer = the pipe network that can join it, fill = share of the volume that is water. natural = a body of

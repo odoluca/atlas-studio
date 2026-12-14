@@ -1,13 +1,13 @@
 // Geometry for the 3D view, as plain typed arrays (no Three.js here, so it runs under Node tests).
 // World coordinates are metres with y pointing south; the 3D frame is x east, y up, z south,
 // centred on `origin` so the numbers stay small. `hy(h)` maps a terrain height to 3D y.
-import { CELL, MAT } from './terrain.js?v=2.10.0';
-import { fieldsIn, rowRuns } from './fields.js?v=2.10.0';
-import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.10.0';
-import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon, polygonArea } from './geom.js?v=2.10.0';
-import { PIPE_TYPES, pipeDepth, endDepth, pipeLine, offsetLaid } from './underground.js?v=2.10.0';
-import { mineReport } from './mines.js?v=2.10.0';
-import { RESERVOIR_TYPES, topLevel, reservoirRings, reservoirHeight, connectedNodes, isWell, wellInfo } from './reservoirs.js?v=2.10.0';
+import { CELL, MAT } from './terrain.js?v=2.10.1';
+import { fieldsIn, rowRuns } from './fields.js?v=2.10.1';
+import { ROAD_TYPES, roadGeometry } from './roads.js?v=2.10.1';
+import { densify, hash2, strHash, polylineLength, pointAlong, pointInPolygon, polygonArea } from './geom.js?v=2.10.1';
+import { PIPE_TYPES, pipeDepth, endDepth, pipeLine, offsetLaid } from './underground.js?v=2.10.1';
+import { mineReport } from './mines.js?v=2.10.1';
+import { RESERVOIR_TYPES, topLevel, reservoirRings, reservoirHeight, connectedNodes, isWell, wellInfo } from './reservoirs.js?v=2.10.1';
 
 /** 3D view options and their defaults (kept in preferences). */
 export const DEFAULT_3D = { relief: 1.5, hour: 15, shadows: true, trees: true, labels: true, contours: true, detail: 'normal' };
@@ -227,7 +227,7 @@ export function wheatRows(doc, b, hy, origin, tones, max = 120000) {
   const est = ((b.maxX - b.minX) * (b.maxY - b.minY) * (farm / all)) / (gap * along);
   if (est > max) gap *= est / max;
   const base = gap * 0.46, top = gap * 0.3, h = Math.min(1.0, 0.45 + gap * 0.12);
-  const onRoad = roadTest(doc.roads, 0.8);
+  const onRoad = roadTest(doc.roads, base + 0.5); // the whole ridge stays off roads and channels
   const ok = (x, y) => x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY && T.materialAt(x, y) === MAT.FARMLAND &&
     T.heightAt(x, y) >= T.seaLevel && !onRoad(x, y);
   const P = [], C = [], I = [];

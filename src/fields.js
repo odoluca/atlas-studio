@@ -2,7 +2,7 @@
 // The ground is cut into BLOCK-sized blocks, each row of blocks shifted sideways like brickwork, and every block is
 // split again and again at random into fields from about 60 to 260 m across. A field's rows run along its long
 // side, or now and then across it; each field has a crop tone.
-import { hash2 } from './geom.js?v=2.10.0';
+import { hash2 } from './geom.js?v=2.10.1';
 
 /** Size of the blocks that are split into fields, in metres. */
 export const BLOCK = 480;

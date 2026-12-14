@@ -1,6 +1,6 @@
 {
   "name": "atlas-studio",
-  "version": "2.10.0",
+  "version": "2.10.1",
   "private": true,
   "bin": { "atlas-studio": "scripts/atlas.mjs" },
   "type": "module",

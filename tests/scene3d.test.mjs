@@ -207,7 +207,11 @@ test('farmland grows rows of wheat that face up, follow each field and stop at r
   // a road clears a strip through the field
   doc.roads.addRoad([{ x: -200, y: 1 }, { x: 200, y: 1 }], { type: 'avenue' });
   const r = wheatRows(doc, b, hy, origin, tones), half = doc.roads.width([...doc.roads.edges.values()][0]) / 2;
-  for (let k = 0; k < r.positions.length; k += 3) assert.ok(Math.abs(r.positions[k + 2] - 1) > half - 1.5);
+  for (let k = 0; k < r.positions.length; k += 3) assert.ok(Math.abs(r.positions[k + 2] - 1) > half + 0.4);
+  // and so does a river channel
+  doc.roads.addRoad([{ x: 60, y: -200 }, { x: 60, y: 200 }], { type: 'river' });
+  const rr = wheatRows(doc, b, hy, origin, tones), rh = doc.roads.width([...doc.roads.edges.values()].find((e) => e.type === 'river')) / 2;
+  for (let k = 0; k < rr.positions.length; k += 3) assert.ok(Math.abs(rr.positions[k] - 60) > rh + 0.4);
   // big maps spread the rows out instead of growing without bound
   const few = wheatRows(doc, b, hy, origin, tones, 2000);
   assert.ok(few.gap > w.gap && few.positions.length / 12 < 2000 * 1.3);
